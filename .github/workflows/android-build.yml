@@ -1,22 +1,30 @@
-name: Build JVC Tunnel APK
+
+name: JVC Tunnel APK Build
 
 on:
-  workflow_dispatch:
   push:
     branches:
       - main
       - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   build:
-    name: Build Android APK
+    name: Build JVC Tunnel
     runs-on: ubuntu-24.04
 
+    env:
+      GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+
     steps:
-      - name: Checkout Source
+      - name: Checkout source
         uses: actions/checkout@v4
 
       - name: Setup JDK 17
@@ -28,67 +36,53 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Locate Android Project
-        shell: bash
+      - name: Check Gradle Wrapper
         run: |
-          echo "Repository files:"
-          ls -la
-
-          SETTINGS=$(find . -type f \
-            \( -name settings.gradle -o -name settings.gradle.kts \) \
-            -not -path '*/.gradle/*' | head -n 1)
-
-          if [ -z "$SETTINGS" ]; then
-            echo "::error::settings.gradle(.kts) not found"
+          if [ ! -f gradlew ]; then
+            echo "ERROR: gradlew not found"
             exit 1
           fi
+          chmod +x gradlew
 
-          PROJECT_DIR=$(dirname "$SETTINGS")
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-          echo "Found project: $PROJECT_DIR"
-          echo "Project settings:"
-          cat "$SETTINGS"
-
-      - name: Verify Android App Module
+      - name: Configure Firebase
         shell: bash
-        run: |
-          cd "$PROJECT_DIR"
-          if [ ! -d "app" ]; then
-            echo "::error::app directory not found"
-            find . -maxdepth 4 -type f
-            exit 1
-          fi
-
-      - name: Decode google-services.json
-        shell: bash
-        env:
-          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           if [ -z "$GOOGLE_SERVICES_JSON" ]; then
-            echo "::error::GOOGLE_SERVICES_JSON secret is not set"
+            echo "ERROR: GOOGLE_SERVICES_JSON secret is missing"
             exit 1
           fi
-          echo "$GOOGLE_SERVICES_JSON" | base64 -d > "$PROJECT_DIR/app/google-services.json"
-          if [ ! -s "$PROJECT_DIR/app/google-services.json" ]; then
-            echo "::error::Failed to write google-services.json"
-            exit 1
+
+          mkdir -p app
+          printf '%s' "$GOOGLE_SERVICES_JSON" \
+            > app/google-services.json
+
+          python3 -m json.tool \
+            app/google-services.json > /dev/null
+
+          echo "Firebase configuration OK"
+
+      - name: Generate Debug Keystore
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
           fi
-          echo "google-services.json written successfully"
 
       - name: Build Debug APK
-        shell: bash
         run: |
-          cd "$PROJECT_DIR"
-          chmod +x ./gradlew
-          ./gradlew assembleDebug --stacktrace
+          ./gradlew --no-daemon clean :app:assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
-
-      - name: Post Setup Gradle
-        if: always()
-        run: echo "Build finished"
+          name: JVC-Tunnel-Debug-APK
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
