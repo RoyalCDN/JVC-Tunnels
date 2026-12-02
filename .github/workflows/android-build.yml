@@ -1,5 +1,5 @@
 
-name: Build JVC Tunnel APK
+name: JVC Tunnel APK Builder
 
 on:
   workflow_dispatch:
@@ -14,35 +14,56 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup JDK
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
 
       - name: Install Gradle
         run: |
           sudo apt-get update
           sudo apt-get install -y gradle
 
-      - name: Check Project
+      - name: Locate Android Project
+        id: locate
         run: |
-          ls -la
-          find . -maxdepth 3 -name "build.gradle.kts" -o -name "settings.gradle.kts"
+          echo "Searching Android project..."
+          find . -name settings.gradle -o -name settings.gradle.kts
+          find . -name build.gradle -o -name build.gradle.kts
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+          if [ -f settings.gradle.kts ] || [ -f settings.gradle ]; then
+            ROOT="."
+          else
+            ROOT=$(find . -name settings.gradle.kts -o -name settings.gradle | head -n 1 | xargs dirname)
+          fi
+
+          if [ -z "$ROOT" ] || [ ! -d "$ROOT" ]; then
+            echo "ERROR: Gradle project not found"
+            exit 1
+          fi
+
+          echo "root=$ROOT" >> "$GITHUB_OUTPUT"
+          echo "Project root: $ROOT"
+
+      - name: Show Gradle Tasks
+        working-directory: ${{ steps.locate.outputs.root }}
+        run: gradle tasks --all
+
+      - name: Build APK
+        working-directory: ${{ steps.locate.outputs.root }}
+        run: |
+          gradle projects
+          gradle assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: JVC-Tunnel-APK
-          path: app/build/outputs/apk/debug/*.apk
+          path: |
+            **/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
