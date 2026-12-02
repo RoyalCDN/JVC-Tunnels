@@ -40,11 +40,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
@@ -71,7 +72,6 @@ import com.example.ui.LogScreen
 import com.example.ui.MainViewModel
 import com.example.ui.ServerListScreen
 import com.example.ui.SettingsScreen
-import com.example.ui.WelcomeScreen
 import com.example.ui.stringsFor
 import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.EmeraldPrimary
@@ -79,9 +79,7 @@ import com.example.ui.theme.JvcTunnelTheme
 import com.example.ui.theme.MintContainer
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.TextMuted
-import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestore
-import kotlinx.coroutines.launch
 
 private enum class MainTab {
     DASHBOARD, SERVERS, LOGS, SETTINGS
@@ -99,7 +97,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             JvcTunnelTheme {
-                JvcTunnelApp(
+                JvcTunnelShell(
                     authRepository = authRepository,
                     settingsDataStore = settingsDataStore
                 )
@@ -109,73 +107,15 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun JvcTunnelApp(
+private fun JvcTunnelShell(
     authRepository: AuthRepository,
     settingsDataStore: SettingsDataStore
 ) {
     val context = LocalContext.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val currentUser: FirebaseUser? by authRepository.authStateFlow()
-        .collectAsStateWithLifecycle(initialValue = authRepository.currentUserOrNull())
-    val settings by settingsDataStore.settingsFlow
-        .collectAsStateWithLifecycle(initialValue = com.example.model.VpnSettingsState())
-    val isGuestMode by settingsDataStore.guestModeFlow
-        .collectAsStateWithLifecycle(initialValue = false)
-
-    var welcomeLang by rememberSaveable { mutableStateOf(settings.language) }
-    LaunchedEffect(settings.language) {
-        welcomeLang = settings.language
-    }
-
-    LaunchedEffect(Unit) {
-        authRepository.attemptAutoSignIn(context.findActivity() ?: context)
-    }
-
-    val user = currentUser
-    if (user == null && !isGuestMode) {
-        WelcomeScreen(
-            authRepository = authRepository,
-            language = welcomeLang,
-            onLanguageChange = { lang ->
-                welcomeLang = lang
-                scope.launch { settingsDataStore.setLanguage(lang) }
-            },
-            onEnterWithoutGoogle = {
-                scope.launch { settingsDataStore.setGuestMode(true) }
-            },
-            onAuthSuccess = {
-                // AuthStateListener updates currentUser reactively
-            }
-        )
-    } else {
-        val sessionUid = user?.uid ?: ServerRepository.GUEST_USER_ID
-        val isCloudSignedIn = user != null
-        key("${sessionUid}_$isCloudSignedIn") {
-            AuthenticatedShell(
-                user = user,
-                sessionUid = sessionUid,
-                isCloudSignedIn = isCloudSignedIn,
-                authRepository = authRepository,
-                settingsDataStore = settingsDataStore
-            )
-        }
-    }
-}
-
-@Composable
-private fun AuthenticatedShell(
-    user: FirebaseUser?,
-    sessionUid: String,
-    isCloudSignedIn: Boolean,
-    authRepository: AuthRepository,
-    settingsDataStore: SettingsDataStore
-) {
-    val context = LocalContext.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val uid = sessionUid
+    val uid = ServerRepository.GUEST_USER_ID
 
     val mainViewModel: MainViewModel = viewModel(
-        key = "${uid}_$isCloudSignedIn",
+        key = "direct_session",
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY])
@@ -185,7 +125,7 @@ private fun AuthenticatedShell(
                 val subMgr = SubscriptionManager(db, serverRepo, dbHelper)
                 MainViewModel(
                     currentUserId = uid,
-                    isCloudSignedIn = isCloudSignedIn,
+                    isCloudSignedIn = false,
                     authRepository = authRepository,
                     serverRepository = serverRepo,
                     subscriptionManager = subMgr,
@@ -209,10 +149,12 @@ private fun AuthenticatedShell(
     val isAdmin by mainViewModel.isAdmin.collectAsStateWithLifecycle()
     val hasLocalAdmin by mainViewModel.hasLocalAdminAccount.collectAsStateWithLifecycle()
     val localAdminEmail by mainViewModel.localAdminEmail.collectAsStateWithLifecycle()
+    val appUserCount by mainViewModel.appUserCount.collectAsStateWithLifecycle()
     val bannerMessage by mainViewModel.bannerMessage.collectAsStateWithLifecycle()
 
     val strings = remember(settings.language) { stringsFor(settings.language) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
     var activeTab by rememberSaveable { mutableStateOf(MainTab.DASHBOARD) }
     var showAdminPanel by rememberSaveable { mutableStateOf(false) }
 
@@ -248,7 +190,7 @@ private fun AuthenticatedShell(
 
     if (showAdminPanel && isAdmin) {
         val adminViewModel: AdminViewModel = viewModel(
-            key = "admin_${uid}_$isCloudSignedIn",
+            key = "admin_direct",
             factory = viewModelFactory {
                 initializer {
                     val app = checkNotNull(this[APPLICATION_KEY])
@@ -265,6 +207,34 @@ private fun AuthenticatedShell(
         AdminPanelScreen(
             adminViewModel = adminViewModel,
             language = settings.language,
+            onConnectCloudSync = {
+                val hostActivity = context.findActivity()
+                if (hostActivity == null) {
+                    adminViewModel.notifyStatus("Unable to locate Activity for Admin verification.")
+                } else {
+                    scope.launch {
+                        authRepository.signInWithGoogleInteractive(hostActivity)
+                            .onSuccess { fbUser ->
+                                val email = fbUser.email.orEmpty()
+                                if (email.equals(AuthRepository.BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)) {
+                                    adminViewModel.syncLocalToCloud()
+                                } else {
+                                    authRepository.signOut(context)
+                                    adminViewModel.notifyStatus(
+                                        if (settings.language == "km") {
+                                            "សូមជ្រើសរើសគណនី Google Admin (${AuthRepository.BOOTSTRAPPED_ADMIN_EMAIL})"
+                                        } else {
+                                            "Please select the Admin Google account (${AuthRepository.BOOTSTRAPPED_ADMIN_EMAIL})."
+                                        }
+                                    )
+                                }
+                            }
+                            .onFailure { err ->
+                                adminViewModel.notifyStatus(authRepository.formatAuthError(err, settings.language))
+                            }
+                    }
+                }
+            },
             onBack = { showAdminPanel = false }
         )
         return
@@ -285,9 +255,8 @@ private fun AuthenticatedShell(
     }
 
     val profile = (profileState as? UiState.Success)?.data
-    val fallbackName = user?.displayName ?: user?.email?.substringBefore("@") ?: "JVC User"
-    val fallbackEmail = user?.email ?: if (settings.language == "km") "ចូលប្រើផ្ទាល់ (គ្មាន Google)" else "Direct Mode (No Google)"
-    val fallbackPhoto = user?.photoUrl?.toString()
+    val fallbackName = "JVC User"
+    val fallbackEmail = if (settings.language == "km") "JVC Tunnel • ប្រើប្រាស់ផ្ទាល់" else "JVC Tunnel • Direct Access"
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -358,10 +327,11 @@ private fun AuthenticatedShell(
                     MainTab.DASHBOARD -> DashboardScreen(
                         userProfile = profile,
                         fallbackName = fallbackName,
-                        fallbackPhotoUrl = fallbackPhoto,
+                        fallbackPhotoUrl = null,
                         telemetry = telemetry,
                         selectedServer = selectedServer,
                         recentLogs = logs,
+                        appUserCount = appUserCount,
                         strings = strings,
                         onPowerClick = {
                             mainViewModel.connectOrDisconnect(context) { prepIntent ->
@@ -399,7 +369,6 @@ private fun AuthenticatedShell(
                         onSyncPublishedSubscription = { mainViewModel.syncPublishedSubscription(it) },
                         onDeleteSubscription = { mainViewModel.deleteSubscription(it) },
                         onShowMessage = { msg ->
-                            // Route through log / snackbar
                             com.example.vpn.VPNManager.appendLog(com.example.model.LogLevel.INFO, "ServerList", msg)
                         }
                     )
@@ -416,8 +385,7 @@ private fun AuthenticatedShell(
                         userProfile = profile,
                         fallbackName = fallbackName,
                         fallbackEmail = fallbackEmail,
-                        fallbackPhoto = fallbackPhoto,
-                        isCloudSignedIn = isCloudSignedIn,
+                        fallbackPhoto = null,
                         isAdmin = isAdmin,
                         hasLocalAdmin = hasLocalAdmin,
                         localAdminEmail = localAdminEmail,
@@ -436,20 +404,8 @@ private fun AuthenticatedShell(
                         onVerifyLocalAdmin = { email, pass ->
                             mainViewModel.verifyLocalAdmin(email, pass)
                         },
-                        onLinkGoogleAccount = {
-                            val host = context.findActivity()
-                            if (host != null) {
-                                scope.launch {
-                                    authRepository.signInWithGoogleInteractive(host).onFailure { err ->
-                                        mainViewModel.showBanner(
-                                            authRepository.formatAuthError(err, settings.language)
-                                        )
-                                    }
-                                }
-                            }
-                        },
                         onOpenAdminPanel = { showAdminPanel = true },
-                        onLogout = { mainViewModel.signOut(context) }
+                        onLockAdmin = { mainViewModel.lockAdminSession() }
                     )
                 }
             }

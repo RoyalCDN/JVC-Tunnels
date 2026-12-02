@@ -10,6 +10,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import com.example.model.ConnectionSession
 import com.example.model.LogLevel
 import com.example.model.ServerFolder
@@ -138,6 +139,17 @@ interface CachedServerDao {
 
     @Query("DELETE FROM cached_servers WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM cached_servers WHERE sourceType = 'PUBLISHED'")
+    suspend fun clearPublishedServers()
+
+    @Transaction
+    suspend fun replacePublishedServers(items: List<CachedServerEntity>) {
+        clearPublishedServers()
+        if (items.isNotEmpty()) {
+            upsertAll(items)
+        }
+    }
 }
 
 @Dao
@@ -153,6 +165,17 @@ interface LocalFolderDao {
 
     @Query("SELECT COUNT(*) FROM local_folders")
     suspend fun countFolders(): Int
+
+    @Query("DELETE FROM local_folders")
+    suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceAll(items: List<LocalFolderEntity>) {
+        clearAll()
+        if (items.isNotEmpty()) {
+            upsertAll(items)
+        }
+    }
 }
 
 @Dao

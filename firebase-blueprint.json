@@ -143,6 +143,19 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
       },
       "required": ["userId", "serverId", "serverName", "protocol", "status", "durationSeconds", "rxBytes", "txBytes", "latencyMs", "createdAt", "updatedAt"]
+    },
+    "AppClient": {
+      "title": "AppClient",
+      "description": "Anonymous device install heartbeat used for live app user counting without requiring login.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "description": "Random install UUID matching document ID" },
+        "appVersion": { "type": "string", "description": "Installed app versionName" },
+        "language": { "type": "string", "enum": ["en", "km"], "description": "Selected UI language" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "First launch server timestamp" },
+        "lastActiveAt": { "type": "string", "format": "date-time", "description": "Most recent check-in server timestamp" }
+      },
+      "required": ["deviceId", "appVersion", "language", "createdAt", "lastActiveAt"]
     }
   },
   "firestore": {
@@ -173,6 +186,10 @@
     "/users/{userId}/connection_history/{historyId}": {
       "schema": { "$ref": "#/entities/ConnectionSession" },
       "description": "User's VPN session history and data usage logs"
+    },
+    "/app_clients/{deviceId}": {
+      "schema": { "$ref": "#/entities/AppClient" },
+      "description": "Anonymous install check-in documents for live app user counting"
     }
   }
 }

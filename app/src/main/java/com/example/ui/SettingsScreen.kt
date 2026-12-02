@@ -41,7 +41,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -87,8 +86,6 @@ import com.example.ui.theme.TelegramBlue
 import com.example.ui.theme.TextDark
 import com.example.ui.theme.TextMuted
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Locale
 
 @Composable
 fun SettingsScreen(
@@ -96,7 +93,6 @@ fun SettingsScreen(
     fallbackName: String,
     fallbackEmail: String,
     fallbackPhoto: String?,
-    isCloudSignedIn: Boolean,
     isAdmin: Boolean,
     hasLocalAdmin: Boolean,
     localAdminEmail: String?,
@@ -111,17 +107,14 @@ fun SettingsScreen(
     onPreferredProtocolChange: (String) -> Unit,
     onRegisterLocalAdmin: suspend (String, String) -> Result<Unit>,
     onVerifyLocalAdmin: suspend (String, String) -> Boolean,
-    onLinkGoogleAccount: () -> Unit,
     onOpenAdminPanel: () -> Unit,
-    onLogout: () -> Unit
+    onLockAdmin: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showDnsDialog by remember { mutableStateOf(false) }
     var showHelpDialog by remember { mutableStateOf(false) }
     var showAdminAuthDialog by remember { mutableStateOf(false) }
-
-    val dateFormatter = remember { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()) }
 
     Column(
         modifier = Modifier
@@ -142,80 +135,6 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.headlineMedium,
                 color = TextDark
             )
-
-            // Account Information Card
-            Card(
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = PureWhite),
-                border = BorderStroke(1.dp, SoftBorder)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(strings.accountSection, style = MaterialTheme.typography.labelMedium, color = EmeraldPrimary)
-                    Spacer(Modifier.height(10.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        val photo = userProfile?.photoUrl ?: fallbackPhoto
-                        val name = userProfile?.displayName?.takeIf { it.isNotBlank() } ?: fallbackName
-                        if (!photo.isNullOrBlank()) {
-                            AsyncImage(
-                                model = photo,
-                                contentDescription = "Profile photo",
-                                modifier = Modifier.size(54.dp).clip(CircleShape),
-                                contentScale = ContentScale.Crop
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier.size(54.dp).clip(CircleShape).background(EmeraldPrimary),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(name.firstOrNull()?.uppercase() ?: "J", color = PureWhite, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                            }
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(name, style = MaterialTheme.typography.titleMedium, color = TextDark)
-                            Text(
-                                userProfile?.email?.ifBlank { fallbackEmail } ?: fallbackEmail,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextMuted
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Surface(shape = RoundedCornerShape(8.dp), color = MintContainer) {
-                                    Text(
-                                        text = if (isCloudSignedIn) "Plan: ${(userProfile?.planTier ?: "free").uppercase()}" else "Mode: DIRECT",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = EmeraldDeep,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                    )
-                                }
-                                val expiryText = userProfile?.expiresAt?.toDate()?.let { dateFormatter.format(it) } ?: "No expiry"
-                                Surface(shape = RoundedCornerShape(8.dp), color = MintCard) {
-                                    Text(
-                                        text = if (isCloudSignedIn) "Exp: $expiryText" else "Local Device",
-                                        fontSize = 11.sp,
-                                        color = TextMuted,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (!isCloudSignedIn) {
-                        Spacer(Modifier.height(12.dp))
-                        OutlinedButton(
-                            onClick = onLinkGoogleAccount,
-                            modifier = Modifier.fillMaxWidth().testTag("link_google_btn"),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, EmeraldPrimary.copy(alpha = 0.5f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = EmeraldDeep)
-                        ) {
-                            Text(strings.signInGoogle, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
 
             // Language Card
             Card(
@@ -379,23 +298,24 @@ fun SettingsScreen(
                 }
             }
 
-            // Logout
-            OutlinedButton(
-                onClick = onLogout,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .testTag("logout_button"),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.5.dp, ErrorCrimson.copy(alpha = 0.45f)),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = ErrorBg.copy(alpha = 0.4f),
-                    contentColor = ErrorCrimson
-                )
-            ) {
-                Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(strings.logout, fontWeight = FontWeight.Bold)
+            if (isAdmin) {
+                OutlinedButton(
+                    onClick = onLockAdmin,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("logout_button"),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.5.dp, ErrorCrimson.copy(alpha = 0.45f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = ErrorBg.copy(alpha = 0.4f),
+                        contentColor = ErrorCrimson
+                    )
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(strings.logout, fontWeight = FontWeight.Bold)
+                }
             }
 
             Spacer(Modifier.height(16.dp))
@@ -451,7 +371,8 @@ fun SettingsScreen(
 
     if (showAdminAuthDialog) {
         val isKm = settings.language == "km"
-        var emailInput by remember { mutableStateOf(localAdminEmail ?: "") }
+        val ownerAdminEmail = com.example.data.AuthRepository.BOOTSTRAPPED_ADMIN_EMAIL
+        var emailInput by remember(localAdminEmail) { mutableStateOf(localAdminEmail ?: ownerAdminEmail) }
         var passwordInput by remember { mutableStateOf("") }
         var confirmPassword by remember { mutableStateOf("") }
         var showPassword by remember { mutableStateOf(false) }
@@ -463,8 +384,8 @@ fun SettingsScreen(
             title = {
                 Text(
                     text = when {
-                        !hasLocalAdmin && isKm -> "បង្កើតគណនី Admin (Gmail & ពាក្យសម្ងាត់)"
-                        !hasLocalAdmin -> "Setup Admin Account (Gmail & Password)"
+                        !hasLocalAdmin && isKm -> "កំណត់ពាក្យសម្ងាត់ Admin"
+                        !hasLocalAdmin -> "Setup Admin Password"
                         isKm -> "ចូលគណនី Admin Panel"
                         else -> "Admin Login (Gmail & Password)"
                     },
@@ -476,10 +397,10 @@ fun SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = when {
-                            !hasLocalAdmin && isKm -> "កំណត់ Gmail និងពាក្យសម្ងាត់ Admin សម្រាប់គ្រប់គ្រង លុប និងនាំចូល System Server ទៅអ្នកប្រើប្រាស់។"
-                            !hasLocalAdmin -> "Set up your Admin Gmail and password to manage, delete, and import system servers for users."
-                            isKm -> "សូមបញ្ចូល Gmail និងពាក្យសម្ងាត់ Admin ដើម្បីចូលគ្រប់គ្រង Server។"
-                            else -> "Enter your registered Admin Gmail and password to manage system servers."
+                            !hasLocalAdmin && isKm -> "គណនី Admin ត្រូវបានភ្ជាប់ទៅ $ownerAdminEmail។ សូមកំណត់ពាក្យសម្ងាត់ដើម្បីគ្រប់គ្រង និងនាំចូល Server។"
+                            !hasLocalAdmin -> "Admin Panel is bound to $ownerAdminEmail. Set your Admin password to manage and import system servers."
+                            isKm -> "សូមបញ្ចូល Gmail ($ownerAdminEmail) និងពាក្យសម្ងាត់ Admin ដើម្បីចូលគ្រប់គ្រង Server។"
+                            else -> "Enter Admin Gmail ($ownerAdminEmail) and password to unlock Admin Panel."
                         },
                         fontFamily = if (isKm) KhmerFontFamily else null,
                         style = MaterialTheme.typography.bodyMedium,
@@ -490,7 +411,7 @@ fun SettingsScreen(
                         value = emailInput,
                         onValueChange = { emailInput = it; errorText = null },
                         label = { Text("Gmail / Email") },
-                        placeholder = { Text("admin@gmail.com") },
+                        placeholder = { Text(ownerAdminEmail) },
                         leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
@@ -536,23 +457,6 @@ fun SettingsScreen(
                             fontFamily = if (isKm) KhmerFontFamily else null,
                             style = MaterialTheme.typography.bodyMedium
                         )
-                    }
-
-                    if (!isCloudSignedIn) {
-                        HorizontalDivider(color = SoftBorder)
-                        TextButton(
-                            onClick = {
-                                showAdminAuthDialog = false
-                                onLinkGoogleAccount()
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                if (isKm) "ឬចូលដោយ Google Admin សម្រាប់ Cloud Sync"
-                                else "Or sign in with Cloud Admin Google Account",
-                                fontSize = 12.sp
-                            )
-                        }
                     }
                 }
             },

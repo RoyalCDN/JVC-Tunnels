@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.AuthRepository
 import com.example.data.DatabaseHelper
 import com.example.data.ServerRepository
@@ -33,6 +34,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -76,7 +78,7 @@ class MainViewModel(
                     id = currentUserId,
                     userId = currentUserId,
                     displayName = "JVC User",
-                    email = "Direct Access (No Google)",
+                    email = "JVC Tunnel • Direct Access",
                     planTier = "free",
                     accountStatus = "active",
                     role = "user"
@@ -85,22 +87,18 @@ class MainViewModel(
         ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
     }
 
-    val folders: StateFlow<List<ServerFolder>> = (
-        if (isCloudSignedIn) serverRepository.observePublishedFolders()
-        else serverRepository.observeLocalFolders()
-        )
-        .catch { error ->
-            unwrapFirestoreError(error)
-            emit(emptyList())
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val folders: StateFlow<List<ServerFolder>> = combine(
+        serverRepository.observePublishedFolders().catch { unwrapFirestoreError(it); emit(emptyList()) },
+        serverRepository.observeLocalFolders().catch { emit(emptyList()) }
+    ) { cloud, local ->
+        if (cloud.isNotEmpty()) cloud else local
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val publishedServers: StateFlow<List<VpnServerConfig>> = combine(
-        if (isCloudSignedIn) serverRepository.observePublishedServers().catch { unwrapFirestoreError(it); emit(emptyList()) }
-        else flowOf(emptyList()),
+        serverRepository.observePublishedServers().catch { unwrapFirestoreError(it); emit(emptyList()) },
         serverRepository.observeLocalSystemServers().catch { emit(emptyList()) }
     ) { cloudPub, localSys ->
-        if (isCloudSignedIn && cloudPub.isNotEmpty()) {
+        if (cloudPub.isNotEmpty()) {
             val cloudIds = cloudPub.map { it.id }.toSet()
             cloudPub + localSys.filterNot { it.id in cloudIds }
         } else {
@@ -128,15 +126,16 @@ class MainViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val publishedSubscriptions: StateFlow<List<PublishedSubscription>> = (
-        if (isCloudSignedIn) serverRepository.observePublishedSubscriptions()
-        else flowOf(emptyList())
-        )
-        .catch { error ->
-            unwrapFirestoreError(error)
-            emit(emptyList())
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val publishedSubscriptions: StateFlow<List<PublishedSubscription>> =
+        serverRepository.observePublishedSubscriptions()
+            .catch { error ->
+                unwrapFirestoreError(error)
+                emit(emptyList())
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val appUserCount: StateFlow<Int> = serverRepository.observeAppUserCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 1)
 
     val connectionHistory: StateFlow<List<ConnectionSession>> = (
         if (isCloudSignedIn) serverRepository.observeConnectionHistory(currentUserId)
@@ -195,6 +194,9 @@ class MainViewModel(
         }
         viewModelScope.launch(Dispatchers.IO) {
             serverRepository.ensureLocalDefaultFolders()
+            val deviceId = settingsDataStore.getOrCreateDeviceId()
+            val lang = settingsDataStore.settingsFlow.first().language
+            serverRepository.registerDevicePresence(deviceId, BuildConfig.VERSION_NAME, lang)
             val savedLogs = dbHelper.vpnLogDao().getRecentLogs().map {
                 VpnLogItem(
                     it.id,
@@ -271,16 +273,6 @@ class MainViewModel(
         val target = selectedServer.value
         if (target == null) {
             _bannerMessage.value = "Please select or import a VPN server first."
-            return
-        }
-
-        val profile = (userProfile.value as? UiState.Success)?.data
-        if (profile?.accountStatus == "suspended") {
-            _bannerMessage.value = "Account suspended. Please contact admin (@CDLSK7)."
-            return
-        }
-        if (target.tier == "premium" && profile?.planTier != "premium" && !isAdmin.value) {
-            _bannerMessage.value = "This is a Premium server. Contact @CDLSK7 to upgrade your account."
             return
         }
 
@@ -420,6 +412,10 @@ class MainViewModel(
             if (isCloudSignedIn) {
                 authRepository.updatePreferredLanguage(currentUserId, lang)
             }
+            launch(Dispatchers.IO) {
+                val deviceId = settingsDataStore.getOrCreateDeviceId()
+                serverRepository.registerDevicePresence(deviceId, BuildConfig.VERSION_NAME, lang)
+            }
         }
     }
 
@@ -447,14 +443,12 @@ class MainViewModel(
         viewModelScope.launch { settingsDataStore.setPreferredProtocol(protocol) }
     }
 
-    fun signOut(context: Context) {
-        viewModelScope.launch {
-            VPNManager.disconnect(context)
-            _isLocalAdminUnlocked.value = false
-            settingsDataStore.setGuestMode(false)
-            if (isCloudSignedIn) {
-                authRepository.signOut(context)
-            }
+    fun lockAdminSession() {
+        _isLocalAdminUnlocked.value = false
+        _bannerMessage.value = if (settings.value.language == "km") {
+            "បានចាក់សោ Admin Panel រួចរាល់"
+        } else {
+            "Admin Panel locked"
         }
     }
 

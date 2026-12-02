@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.UUID
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
@@ -29,6 +30,7 @@ class SettingsDataStore(private val context: Context) {
         val PREFERRED_PROTOCOL = stringPreferencesKey("preferred_protocol")
         val SELECTED_SERVER_ID = stringPreferencesKey("selected_server_id")
         val GUEST_MODE = booleanPreferencesKey("guest_mode")
+        val DEVICE_ID = stringPreferencesKey("device_id")
         val ADMIN_EMAIL = stringPreferencesKey("admin_email")
         val ADMIN_PASSWORD_HASH = stringPreferencesKey("admin_password_hash")
     }
@@ -51,16 +53,32 @@ class SettingsDataStore(private val context: Context) {
         prefs[Keys.GUEST_MODE] ?: false
     }
 
+    private fun configuredBuildAdminPasswordOrNull(): String? {
+        val raw = runCatching { com.example.BuildConfig.ADMIN_PANEL_PASSWORD }.getOrNull()?.trim().orEmpty()
+        return raw.takeIf { it.isNotEmpty() && it != PLACEHOLDER_ADMIN_PASSWORD }
+    }
+
     val hasLocalAdminAccountFlow: Flow<Boolean> = context.jvcSettingsDataStore.data.map { prefs ->
-        !prefs[Keys.ADMIN_EMAIL].isNullOrBlank() && !prefs[Keys.ADMIN_PASSWORD_HASH].isNullOrBlank()
+        val hasStored = !prefs[Keys.ADMIN_EMAIL].isNullOrBlank() && !prefs[Keys.ADMIN_PASSWORD_HASH].isNullOrBlank()
+        hasStored || configuredBuildAdminPasswordOrNull() != null
     }
 
     val localAdminEmailFlow: Flow<String?> = context.jvcSettingsDataStore.data.map { prefs ->
-        prefs[Keys.ADMIN_EMAIL]
+        prefs[Keys.ADMIN_EMAIL] ?: AuthRepository.BOOTSTRAPPED_ADMIN_EMAIL
     }
 
     suspend fun setGuestMode(enabled: Boolean) {
         context.jvcSettingsDataStore.edit { it[Keys.GUEST_MODE] = enabled }
+    }
+
+    suspend fun getOrCreateDeviceId(): String {
+        val existing = context.jvcSettingsDataStore.data.first()[Keys.DEVICE_ID]
+        if (!existing.isNullOrBlank()) return existing
+        val generated = "dev_${UUID.randomUUID().toString().replace("-", "").take(20)}"
+        context.jvcSettingsDataStore.edit { prefs ->
+            prefs[Keys.DEVICE_ID] = generated
+        }
+        return generated
     }
 
     suspend fun setLanguage(language: String) {
@@ -103,8 +121,11 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun registerInitialLocalAdmin(email: String, password: String): Result<Unit> {
         val cleanEmail = email.trim().lowercase()
-        if (!cleanEmail.contains("@") || !cleanEmail.contains(".") || cleanEmail.length < 5) {
-            return Result.failure(IllegalArgumentException("Please enter a valid Gmail / email address"))
+        val allowedAdminEmail = AuthRepository.BOOTSTRAPPED_ADMIN_EMAIL.trim().lowercase()
+        if (cleanEmail != allowedAdminEmail) {
+            return Result.failure(
+                IllegalArgumentException("Only authorized Admin Gmail ($allowedAdminEmail) is allowed.")
+            )
         }
         if (password.length < 6) {
             return Result.failure(IllegalArgumentException("Password must be at least 6 characters"))
@@ -117,28 +138,43 @@ class SettingsDataStore(private val context: Context) {
         val hash = pbkdf2(password, salt)
         val encoded = "${salt.toHex()}:${hash.toHex()}"
         context.jvcSettingsDataStore.edit { prefs ->
-            prefs[Keys.ADMIN_EMAIL] = cleanEmail
+            prefs[Keys.ADMIN_EMAIL] = allowedAdminEmail
             prefs[Keys.ADMIN_PASSWORD_HASH] = encoded
         }
         return Result.success(Unit)
     }
 
     suspend fun verifyLocalAdmin(email: String, password: String): Boolean {
+        val cleanEmail = email.trim().lowercase()
+        val allowedAdminEmail = AuthRepository.BOOTSTRAPPED_ADMIN_EMAIL.trim().lowercase()
+
         val prefs = context.jvcSettingsDataStore.data.first()
-        val storedEmail = prefs[Keys.ADMIN_EMAIL]?.trim()?.lowercase() ?: return false
+        val expectedEmail = (prefs[Keys.ADMIN_EMAIL]?.trim()?.lowercase() ?: allowedAdminEmail)
+        val emailMatches = MessageDigest.isEqual(
+            cleanEmail.toByteArray(Charsets.UTF_8),
+            expectedEmail.toByteArray(Charsets.UTF_8)
+        ) && MessageDigest.isEqual(
+            cleanEmail.toByteArray(Charsets.UTF_8),
+            allowedAdminEmail.toByteArray(Charsets.UTF_8)
+        )
+        if (!emailMatches) return false
+
+        val configuredSecret = configuredBuildAdminPasswordOrNull()
+        if (configuredSecret != null && MessageDigest.isEqual(
+                password.toByteArray(Charsets.UTF_8),
+                configuredSecret.toByteArray(Charsets.UTF_8)
+            )
+        ) {
+            return true
+        }
+
         val storedEncoded = prefs[Keys.ADMIN_PASSWORD_HASH] ?: return false
         val parts = storedEncoded.split(':')
         if (parts.size != 2) return false
         val salt = parts[0].fromHex() ?: return false
         val expectedHash = parts[1].fromHex() ?: return false
-
-        val cleanEmail = email.trim().lowercase()
-        val emailMatches = MessageDigest.isEqual(
-            cleanEmail.toByteArray(Charsets.UTF_8),
-            storedEmail.toByteArray(Charsets.UTF_8)
-        )
         val actualHash = pbkdf2(password, salt)
-        return emailMatches && MessageDigest.isEqual(actualHash, expectedHash)
+        return MessageDigest.isEqual(actualHash, expectedHash)
     }
 
     private fun pbkdf2(password: String, salt: ByteArray): ByteArray {
@@ -159,5 +195,6 @@ class SettingsDataStore(private val context: Context) {
 
     companion object {
         private const val PBKDF2_ITERATIONS = 120_000
+        private const val PLACEHOLDER_ADMIN_PASSWORD = "CHANGE_ME_ADMIN_PASSWORD"
     }
 }

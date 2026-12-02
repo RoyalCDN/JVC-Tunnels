@@ -23,10 +23,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -63,9 +67,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Surface
 import com.example.model.PublishedSubscription
 import com.example.model.ServerFolder
-import com.example.model.UserProfile
 import com.example.model.VpnProtocol
 import com.example.model.VpnSecurity
 import com.example.model.VpnServerConfig
@@ -74,16 +79,15 @@ import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.ErrorCrimson
 import com.example.ui.theme.KhmerFontFamily
+import com.example.ui.theme.MintContainer
 import com.example.ui.theme.MintSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SoftBorder
+import com.example.ui.theme.StatusAmber
+import com.example.ui.theme.StatusAmberBg
 import com.example.ui.theme.TextDark
 import com.example.ui.theme.TextMuted
 import com.example.vpn.ConfigurationParser
-import com.google.firebase.Timestamp
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -91,6 +95,7 @@ import java.util.UUID
 fun AdminPanelScreen(
     adminViewModel: AdminViewModel,
     language: String = "en",
+    onConnectCloudSync: () -> Unit = {},
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -99,8 +104,9 @@ fun AdminPanelScreen(
     val isKm = language == "km"
     val folders by adminViewModel.folders.collectAsStateWithLifecycle()
     val servers by adminViewModel.servers.collectAsStateWithLifecycle()
-    val users by adminViewModel.users.collectAsStateWithLifecycle()
     val subscriptions by adminViewModel.subscriptions.collectAsStateWithLifecycle()
+    val isCloudSyncActive by adminViewModel.isCloudSyncActive.collectAsStateWithLifecycle()
+    val appUserCount by adminViewModel.appUserCount.collectAsStateWithLifecycle()
     val statusMsg by adminViewModel.statusMessage.collectAsStateWithLifecycle()
     val isBusy by adminViewModel.isBusy.collectAsStateWithLifecycle()
 
@@ -110,7 +116,6 @@ fun AdminPanelScreen(
     var showImportSystemServers by remember { mutableStateOf(false) }
     var showCreateFolder by remember { mutableStateOf(false) }
     var showCreateSub by remember { mutableStateOf(false) }
-    var editingUser by remember { mutableStateOf<UserProfile?>(null) }
 
     Scaffold(
         topBar = {
@@ -161,11 +166,113 @@ fun AdminPanelScreen(
                 }
             }
 
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                border = BorderStroke(1.dp, if (isCloudSyncActive) EmeraldPrimary.copy(alpha = 0.4f) else StatusAmber.copy(alpha = 0.5f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MintContainer,
+                            modifier = Modifier.testTag("admin_user_count_badge")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Group,
+                                    contentDescription = "App users",
+                                    tint = EmeraldDeep,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (isKm) "អ្នកប្រើប្រាស់ក្នុង App: $appUserCount" else "App Users: $appUserCount",
+                                    fontFamily = if (isKm) KhmerFontFamily else null,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = EmeraldDeep
+                                )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isCloudSyncActive) Icons.Default.CloudDone else Icons.Default.CloudOff,
+                                contentDescription = null,
+                                tint = if (isCloudSyncActive) EmeraldPrimary else StatusAmber,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = when {
+                                    isCloudSyncActive && isKm -> "Cloud Sync ដំណើរការ (ផ្ញើទៅអ្នកប្រើគ្រប់គ្នា)"
+                                    isCloudSyncActive -> "Cloud Sync Active • Updates reach all users"
+                                    isKm -> "ភ្ជាប់ Google Admin ដើម្បីផ្ញើ Server ទៅអ្នកប្រើគ្រប់គ្នា"
+                                    else -> "Connect Cloud Sync (sovannloch@gmail.com) to update all users"
+                                },
+                                fontFamily = if (isKm) KhmerFontFamily else null,
+                                fontSize = 11.sp,
+                                color = if (isCloudSyncActive) EmeraldDeep else TextDark
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.width(8.dp))
+
+                    if (isCloudSyncActive) {
+                        OutlinedButton(
+                            onClick = { adminViewModel.syncLocalToCloud() },
+                            border = BorderStroke(1.dp, EmeraldPrimary),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = EmeraldDeep),
+                            modifier = Modifier.testTag("admin_sync_now_btn")
+                        ) {
+                            Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (isKm) "Sync" else "Sync", fontSize = 12.sp)
+                        }
+                    } else {
+                        Button(
+                            onClick = onConnectCloudSync,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = StatusAmberBg,
+                                contentColor = TextDark
+                            ),
+                            border = BorderStroke(1.dp, StatusAmber),
+                            modifier = Modifier.testTag("admin_connect_cloud_btn")
+                        ) {
+                            Text(
+                                text = if (isKm) "ភ្ជាប់ Cloud" else "Connect",
+                                fontFamily = if (isKm) KhmerFontFamily else null,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
+
             TabRow(selectedTabIndex = tabIndex, containerColor = PureWhite) {
                 Tab(selected = tabIndex == 0, onClick = { tabIndex = 0 }, text = { Text("Servers (${servers.size})") })
                 Tab(selected = tabIndex == 1, onClick = { tabIndex = 1 }, text = { Text("Folders (${folders.size})") })
-                Tab(selected = tabIndex == 2, onClick = { tabIndex = 2 }, text = { Text("Users (${users.size})") })
-                Tab(selected = tabIndex == 3, onClick = { tabIndex = 3 }, text = { Text("Subs (${subscriptions.size})") })
+                Tab(selected = tabIndex == 2, onClick = { tabIndex = 2 }, text = { Text("Subs (${subscriptions.size})") })
             }
 
             when (tabIndex) {
@@ -309,40 +416,6 @@ fun AdminPanelScreen(
                     }
                 }
                 2 -> {
-                    val fmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()) }
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize().padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(users, key = { it.id }) { user ->
-                            Card(
-                                shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(containerColor = PureWhite),
-                                border = BorderStroke(1.dp, SoftBorder)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(user.displayName, fontWeight = FontWeight.Bold, color = TextDark)
-                                        Text(user.email, style = MaterialTheme.typography.bodyMedium, color = TextMuted)
-                                        val exp = user.expiresAt?.toDate()?.let { fmt.format(it) } ?: "None"
-                                        Text(
-                                            "Tier: ${user.planTier.uppercase()} • Status: ${user.accountStatus.uppercase()} • Exp: $exp",
-                                            fontSize = 12.sp,
-                                            color = EmeraldPrimary
-                                        )
-                                    }
-                                    IconButton(onClick = { editingUser = user }) {
-                                        Icon(Icons.Default.Edit, contentDescription = "Manage user", tint = EmeraldPrimary)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                3 -> {
                     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
                         Button(
                             onClick = { showCreateSub = true },
@@ -480,63 +553,6 @@ fun AdminPanelScreen(
                 ) { Text("Publish") }
             },
             dismissButton = { TextButton(onClick = { showCreateSub = false }) { Text("Cancel") } }
-        )
-    }
-
-    editingUser?.let { target ->
-        var tier by remember { mutableStateOf(target.planTier) }
-        var status by remember { mutableStateOf(target.accountStatus) }
-        var daysValid by remember { mutableStateOf("30") }
-        var setExpiry by remember { mutableStateOf(target.expiresAt != null) }
-        AlertDialog(
-            onDismissRequest = { editingUser = null },
-            title = { Text("Manage ${target.displayName}", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Access Tier", fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("free", "premium").forEach { t ->
-                            FilterChip(selected = tier == t, onClick = { tier = t }, label = { Text(t.uppercase()) })
-                        }
-                    }
-                    Text("Account Status", fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("active", "suspended").forEach { s ->
-                            FilterChip(selected = status == s, onClick = { status = s }, label = { Text(s.uppercase()) })
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Set Expiration Date")
-                        Switch(checked = setExpiry, onCheckedChange = { setExpiry = it })
-                    }
-                    if (setExpiry) {
-                        OutlinedTextField(
-                            value = daysValid,
-                            onValueChange = { daysValid = it.filter(Char::isDigit) },
-                            label = { Text("Valid Days from Today") },
-                            singleLine = true
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val expTs = if (setExpiry) {
-                            val days = (daysValid.toLongOrNull() ?: 30L).coerceIn(1L, 3650L)
-                            Timestamp(Date(System.currentTimeMillis() + days * 86_400_000L))
-                        } else null
-                        adminViewModel.updateUserAccess(target.userId, tier, status, expTs)
-                        editingUser = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = PureWhite)
-                ) { Text("Update") }
-            },
-            dismissButton = { TextButton(onClick = { editingUser = null }) { Text("Cancel") } }
         )
     }
 }

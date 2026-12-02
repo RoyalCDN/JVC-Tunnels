@@ -78,6 +78,18 @@ object VPNManager {
         )
     }
 
+    internal fun updateLatency(serverId: String, latencyMs: Int) {
+        if (latencyMs <= 0) return
+        _latencies.update { it + (serverId to latencyMs) }
+        _telemetry.update { current ->
+            if (current.activeServer?.id == serverId) {
+                current.copy(latencyMs = latencyMs)
+            } else {
+                current
+            }
+        }
+    }
+
     internal fun updateTraffic(
         downloadBps: Long,
         uploadBps: Long,
@@ -149,9 +161,10 @@ object VPNManager {
         val rtt = try {
             val start = System.nanoTime()
             Socket().use { sock ->
-                sock.connect(InetSocketAddress(server.host, server.port.toInt()), 4000)
-                if (server.securityEnum == VpnSecurity.TLS || server.securityEnum == VpnSecurity.REALITY) {
-                    val sni = server.sni?.takeIf { it.isNotBlank() } ?: server.host
+                runCatching { sock.bind(null) }
+                sock.connect(InetSocketAddress(server.host.trim(), server.port.toInt()), 4000)
+                if (server.securityEnum == VpnSecurity.TLS) {
+                    val sni = server.sni?.takeIf { it.isNotBlank() } ?: server.host.trim()
                     val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
                         .createSocket(sock, sni, server.port.toInt(), true) as SSLSocket
                     ssl.soTimeout = 4000

@@ -8,6 +8,7 @@ data class AppStrings(
     val enterWithoutGoogle: String,
     val contactAdminTelegram: String,
     val welcomeRegisterNote: String,
+    val appUsersLabel: String,
     val navDashboard: String,
     val navServers: String,
     val navLogs: String,
@@ -62,6 +63,7 @@ fun stringsFor(lang: String): AppStrings {
             enterWithoutGoogle = "ចូលប្រើប្រាស់ដោយមិនប្រើគណនី Google",
             contactAdminTelegram = "ទាក់ទងអ្នកគ្រប់គ្រងតាម Telegram",
             welcomeRegisterNote = "ប្រើប្រាស់ VPN ភ្លាមៗដោយមិនបាច់គណនី Google ឬចូលដោយ Google ដើម្បីរក្សាទុកលើ Cloud",
+            appUsersLabel = "អ្នកប្រើ",
             navDashboard = "ទំព័រដើម",
             navServers = "ម៉ាស៊ីនមេ",
             navLogs = "កំណត់ត្រា",
@@ -103,7 +105,7 @@ fun stringsFor(lang: String): AppStrings {
             adminPanelSubUnlocked = "បានផ្ទៀងផ្ទាត់ • គ្រប់គ្រង និងនាំចូល Server",
             adminPanelSubLocked = "ត្រូវការ Gmail និងពាក្យសម្ងាត់ដើម្បីគ្រប់គ្រង Server",
             helpAndInfo = "ជំនួយ និងព័ត៌មាន",
-            logout = "ចាកចេញ"
+            logout = "ចាកចេញពី Admin Panel"
         )
     } else {
         AppStrings(
@@ -114,6 +116,7 @@ fun stringsFor(lang: String): AppStrings {
             enterWithoutGoogle = "Enter Without Google Account",
             contactAdminTelegram = "Contact Admin via Telegram",
             welcomeRegisterNote = "Start using VPN immediately without Google, or sign in for cloud sync",
+            appUsersLabel = "Users",
             navDashboard = "Dashboard",
             navServers = "Servers",
             navLogs = "Logs",
@@ -155,7 +158,7 @@ fun stringsFor(lang: String): AppStrings {
             adminPanelSubUnlocked = "Verified Admin • Manage, import & delete system servers",
             adminPanelSubLocked = "Requires Admin Gmail & password to manage system servers",
             helpAndInfo = "Help & Information",
-            logout = "Exit / Sign Out"
+            logout = "Lock Admin Panel"
         )
     }
 }

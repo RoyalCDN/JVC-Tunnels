@@ -79,7 +79,6 @@ class ServerRepository(
             .map { list -> list.map { it.toDomain() } }
 
     fun observePublishedFolders(): Flow<List<ServerFolder>> = flow {
-        val uid = requireUserId()
         val path = "server_folders"
         emitAll(
             db.collection(path)
@@ -88,19 +87,20 @@ class ServerRepository(
                 .map { snap ->
                     val list = snap.toObjects(ServerFolder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedBy { it.sortOrder }
-                    runCatching { dbHelper.localFolderDao().upsertAll(list.map { it.toEntity() }) }
+                    if (!snap.metadata.isFromCache || list.isNotEmpty()) {
+                        runCatching { dbHelper.localFolderDao().replaceAll(list.map { it.toEntity() }) }
+                    }
                     list
                 }
                 .catch { error ->
                     val root = unwrapFirestoreError(error)
-                    if (auth.currentUser?.uid == uid) handleFirestoreError(root, OperationType.LIST, path)
+                    handleFirestoreError(root, OperationType.LIST, path)
                     throw error
                 }
         )
     }
 
     fun observePublishedServers(): Flow<List<VpnServerConfig>> = flow {
-        val uid = requireUserId()
         val path = "servers"
         emitAll(
             db.collection(path)
@@ -110,21 +110,24 @@ class ServerRepository(
                     val items = snap.toObjects(VpnServerConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .map { it.copy(sourceType = "PUBLISHED") }
                         .sortedBy { it.sortOrder }
-                    runCatching {
-                        dbHelper.cachedServerDao().upsertAll(items.map { it.toCachedEntity(SYSTEM_OWNER_ID) })
+                    if (!snap.metadata.isFromCache || items.isNotEmpty()) {
+                        runCatching {
+                            dbHelper.cachedServerDao().replacePublishedServers(
+                                items.map { it.toCachedEntity(SYSTEM_OWNER_ID) }
+                            )
+                        }
                     }
                     items
                 }
                 .catch { error ->
                     val root = unwrapFirestoreError(error)
-                    if (auth.currentUser?.uid == uid) handleFirestoreError(root, OperationType.LIST, path)
+                    handleFirestoreError(root, OperationType.LIST, path)
                     throw error
                 }
         )
     }
 
     fun observePublishedSubscriptions(): Flow<List<PublishedSubscription>> = flow {
-        val uid = requireUserId()
         val path = "subscriptions"
         emitAll(
             db.collection(path)
@@ -135,8 +138,64 @@ class ServerRepository(
                 }
                 .catch { error ->
                     val root = unwrapFirestoreError(error)
-                    if (auth.currentUser?.uid == uid) handleFirestoreError(root, OperationType.LIST, path)
+                    handleFirestoreError(root, OperationType.LIST, path)
                     throw error
+                }
+        )
+    }
+
+    suspend fun registerDevicePresence(
+        deviceId: String,
+        appVersion: String,
+        language: String
+    ): Result<Unit> {
+        val cleanId = deviceId.takeIf { it.matches(ID_REGEX) } ?: return Result.failure(
+            IllegalArgumentException("Invalid device ID")
+        )
+        val cleanLang = if (language == "km") "km" else "en"
+        val cleanVer = appVersion.ifBlank { "1.0" }.take(20)
+        val path = "app_clients/$cleanId"
+        return try {
+            val ref = db.collection("app_clients").document(cleanId)
+            val exists = ref.get().await().exists()
+            if (!exists) {
+                ref.set(
+                    mapOf(
+                        "deviceId" to cleanId,
+                        "appVersion" to cleanVer,
+                        "language" to cleanLang,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "lastActiveAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                ref.update(
+                    mapOf(
+                        "appVersion" to cleanVer,
+                        "language" to cleanLang,
+                        "lastActiveAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeAppUserCount(): Flow<Int> = flow {
+        val path = "app_clients"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snap -> snap.size().coerceAtLeast(1) }
+                .catch { error ->
+                    val root = unwrapFirestoreError(error)
+                    handleFirestoreError(root, OperationType.LIST, path)
+                    emit(1)
                 }
         )
     }

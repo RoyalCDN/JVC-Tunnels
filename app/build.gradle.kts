@@ -1,4 +1,6 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.net.HttpURLConnection
+import java.net.URI
 
 plugins {
   alias(libs.plugins.android.application)
@@ -123,6 +125,39 @@ dependencies {
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   implementation(libs.zxing.core)
+  val libsDir = file("libs").apply { mkdirs() }
+  val libV2rayAar = file("libs/libv2ray.aar")
+  if (!libV2rayAar.exists() || libV2rayAar.length() < 1_000_000L) {
+    val aarUrl = "https://github.com/2dust/AndroidLibXrayLite/releases/latest/download/libv2ray.aar"
+    logger.lifecycle("Downloading libv2ray.aar from $aarUrl ...")
+    var conn = URI(aarUrl).toURL().openConnection() as HttpURLConnection
+    conn.instanceFollowRedirects = true
+    conn.connectTimeout = 20_000
+    conn.readTimeout = 120_000
+    var redirects = 0
+    while (conn.responseCode in 300..399 && redirects < 8) {
+      val loc = conn.getHeaderField("Location") ?: break
+      conn.disconnect()
+      conn = URI(loc).toURL().openConnection() as HttpURLConnection
+      conn.instanceFollowRedirects = true
+      conn.connectTimeout = 20_000
+      conn.readTimeout = 120_000
+      redirects++
+    }
+    if (conn.responseCode == 200) {
+      conn.inputStream.use { input ->
+        libV2rayAar.outputStream().use { output -> input.copyTo(output) }
+      }
+      logger.lifecycle("Downloaded libv2ray.aar (${libV2rayAar.length()} bytes)")
+    } else {
+      logger.warn("Failed to download libv2ray.aar: HTTP ${conn.responseCode}")
+    }
+    conn.disconnect()
+  }
+  if (libV2rayAar.exists() && libV2rayAar.length() > 1_000_000L) {
+    implementation(files("libs/libv2ray.aar"))
+  }
+  implementation(libs.hevtunnel)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

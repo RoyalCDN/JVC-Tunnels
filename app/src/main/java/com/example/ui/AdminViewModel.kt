@@ -8,37 +8,49 @@ import com.example.data.unwrapFirestoreError
 import com.example.model.ConfigSourceType
 import com.example.model.PublishedSubscription
 import com.example.model.ServerFolder
-import com.example.model.UserProfile
 import com.example.model.VpnServerConfig
 import com.example.vpn.ConfigurationParser
-import com.google.firebase.Timestamp
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class AdminViewModel(
     private val adminRepository: AdminRepository,
     private val subscriptionManager: SubscriptionManager
 ) : ViewModel() {
 
-    val folders: StateFlow<List<ServerFolder>> = adminRepository.observeAllFolders()
-        .catch { error -> unwrapFirestoreError(error); emit(emptyList()) }
+    val isCloudSyncActive: StateFlow<Boolean> = adminRepository.cloudAdminActiveFlow()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), adminRepository.isCloudAdminActive())
+
+    val appUserCount: StateFlow<Int> = adminRepository.observeAppUserCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 1)
+
+    val folders: StateFlow<List<ServerFolder>> = isCloudSyncActive
+        .flatMapLatest {
+            adminRepository.observeAllFolders()
+                .catch { error -> unwrapFirestoreError(error); emit(emptyList()) }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val servers: StateFlow<List<VpnServerConfig>> = adminRepository.observeAllServers()
-        .catch { error -> unwrapFirestoreError(error); emit(emptyList()) }
+    val servers: StateFlow<List<VpnServerConfig>> = isCloudSyncActive
+        .flatMapLatest {
+            adminRepository.observeAllServers()
+                .catch { error -> unwrapFirestoreError(error); emit(emptyList()) }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val users: StateFlow<List<UserProfile>> = adminRepository.observeAllUsers()
-        .catch { error -> unwrapFirestoreError(error); emit(emptyList()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
-
-    val subscriptions: StateFlow<List<PublishedSubscription>> = adminRepository.observeAllSubscriptions()
-        .catch { error -> unwrapFirestoreError(error); emit(emptyList()) }
+    val subscriptions: StateFlow<List<PublishedSubscription>> = isCloudSyncActive
+        .flatMapLatest {
+            adminRepository.observeAllSubscriptions()
+                .catch { error -> unwrapFirestoreError(error); emit(emptyList()) }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     private val _statusMessage = MutableStateFlow<String?>(null)
@@ -53,10 +65,30 @@ class AdminViewModel(
         }
     }
 
+    private fun cloudSuffix(): String = if (isCloudSyncActive.value) {
+        " • Synced to all app users"
+    } else {
+        " (Saved locally — tap Connect Cloud Sync to push to all users)"
+    }
+
+    fun syncLocalToCloud() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            adminRepository.syncLocalSystemToCloud()
+                .onSuccess { count ->
+                    _statusMessage.value = "Cloud Sync active: $count server(s) pushed to all app users."
+                }
+                .onFailure { err ->
+                    _statusMessage.value = err.localizedMessage ?: "Cloud sync failed."
+                }
+            _isBusy.value = false
+        }
+    }
+
     fun saveFolder(folder: ServerFolder) {
         viewModelScope.launch {
             adminRepository.saveFolder(folder)
-                .onSuccess { _statusMessage.value = "Folder '${folder.name}' saved" }
+                .onSuccess { _statusMessage.value = "Folder '${folder.name}' saved${cloudSuffix()}" }
                 .onFailure { _statusMessage.value = it.localizedMessage ?: "Failed to save folder" }
         }
     }
@@ -64,7 +96,7 @@ class AdminViewModel(
     fun saveServer(server: VpnServerConfig) {
         viewModelScope.launch {
             adminRepository.saveServer(server)
-                .onSuccess { _statusMessage.value = "Published server '${server.name}'" }
+                .onSuccess { _statusMessage.value = "Saved server '${server.name}'${cloudSuffix()}" }
                 .onFailure { _statusMessage.value = it.localizedMessage ?: "Failed to publish server" }
         }
     }
@@ -90,7 +122,7 @@ class AdminViewModel(
             }
             adminRepository.importSystemServers(parsed, folderId, carrierGroup, tier)
                 .onSuccess { count ->
-                    _statusMessage.value = "Imported $count system server(s) to $carrierGroup ($tier)."
+                    _statusMessage.value = "Imported $count system server(s) to $carrierGroup ($tier)${cloudSuffix()}"
                 }
                 .onFailure { err ->
                     _statusMessage.value = err.localizedMessage ?: "Failed to import system servers."
@@ -114,7 +146,7 @@ class AdminViewModel(
                 } else {
                     adminRepository.importSystemServers(configs, folderId, carrierGroup, tier)
                         .onSuccess { count ->
-                            _statusMessage.value = "Imported $count system server(s) from subscription."
+                            _statusMessage.value = "Imported $count system server(s) from subscription${cloudSuffix()}"
                         }
                         .onFailure { err ->
                             _statusMessage.value = err.localizedMessage ?: "Failed to save imported servers."
@@ -136,7 +168,7 @@ class AdminViewModel(
     fun deleteServer(serverId: String) {
         viewModelScope.launch {
             adminRepository.deleteServer(serverId)
-                .onSuccess { _statusMessage.value = "Server removed" }
+                .onSuccess { _statusMessage.value = "Server removed${cloudSuffix()}" }
                 .onFailure { _statusMessage.value = it.localizedMessage ?: "Failed to delete server" }
         }
     }
@@ -144,7 +176,7 @@ class AdminViewModel(
     fun savePublishedSubscription(sub: PublishedSubscription) {
         viewModelScope.launch {
             adminRepository.savePublishedSubscription(sub)
-                .onSuccess { _statusMessage.value = "Subscription '${sub.name}' published" }
+                .onSuccess { _statusMessage.value = "Subscription '${sub.name}' published to all users" }
                 .onFailure { _statusMessage.value = it.localizedMessage ?: "Failed to publish subscription" }
         }
     }
@@ -152,14 +184,6 @@ class AdminViewModel(
     fun deletePublishedSubscription(subId: String) {
         viewModelScope.launch {
             adminRepository.deletePublishedSubscription(subId)
-        }
-    }
-
-    fun updateUserAccess(userId: String, planTier: String, accountStatus: String, expiresAt: Timestamp?) {
-        viewModelScope.launch {
-            adminRepository.updateUserAccess(userId, planTier, accountStatus, expiresAt)
-                .onSuccess { _statusMessage.value = "Updated user account access" }
-                .onFailure { _statusMessage.value = it.localizedMessage ?: "Failed to update user" }
         }
     }
 

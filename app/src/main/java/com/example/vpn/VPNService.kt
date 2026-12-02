@@ -30,8 +30,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.io.FileInputStream
-import java.io.FileOutputStream
+import org.amnezia.awg.hevtunnel.TProxyService
+import java.io.File
 
 class JvcVpnService : VpnService() {
 
@@ -39,8 +39,7 @@ class JvcVpnService : VpnService() {
     private val engine = V2RayEngine()
 
     private var tunInterface: ParcelFileDescriptor? = null
-    private var router: TunPacketRouter? = null
-    private var routerJob: Job? = null
+    @Volatile private var hevTunnelActive = false
     private var telemetryJob: Job? = null
     private var connectJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -85,7 +84,6 @@ class JvcVpnService : VpnService() {
                 return START_STICKY
             }
             else -> {
-                // System Always-On restart or sticky restart
                 val server = VPNManager.pendingServer
                 if (server != null) {
                     activeServer = server
@@ -122,11 +120,11 @@ class JvcVpnService : VpnService() {
                 "${if (isReconnect) "Reconnecting" else "Connecting"} to ${server.name} (${server.host}:${server.port}, ${server.transport}/${server.security})"
             )
 
-            // 1. Perform REAL protected socket + TLS / WS handshake before marking CONNECTED
+            // 1. Pre-TUN reachability check on physical network (protectSocket = null avoids Android pre-TUN protect() false failures)
             val handshake = engine.verifyServerHandshake(
                 config = server,
                 allowInsecureTls = settings.allowInsecureTls,
-                protectSocket = { sock -> protect(sock) },
+                protectSocket = null,
                 onLog = { msg -> VPNManager.appendLog(LogLevel.INFO, "Handshake", msg) }
             )
 
@@ -141,28 +139,54 @@ class JvcVpnService : VpnService() {
                 return@launch
             }
 
-            // 2. Establish Android TUN interface
+            // 2. Start Xray-core (`libv2ray`) local SOCKS5/HTTP engine
+            val coreResult = engine.startCore(
+                context = this@JvcVpnService,
+                config = server,
+                settings = settings,
+                onLog = { msg -> VPNManager.appendLog(LogLevel.INFO, "Xray", msg) },
+                onCoreShutdown = {
+                    if (!userRequestedDisconnect && tunInterface != null) {
+                        VPNManager.appendLog(LogLevel.WARNING, "Xray", "Core exited unexpectedly")
+                    }
+                }
+            )
+            coreResult.getOrElse { error ->
+                val msg = error.localizedMessage ?: "Failed to start Xray core"
+                VPNManager.appendLog(LogLevel.ERROR, "Xray", msg)
+                VPNManager.updateTelemetryError(msg)
+                if (!isReconnect || !settings.autoReconnectEnabled) {
+                    teardownForeground()
+                    stopSelf()
+                }
+                return@launch
+            }
+
+            // 3. Establish Android TUN interface and exclude our own app package so Xray outbound sockets bypass TUN natively
+            val primaryDns = settings.primaryDns.ifBlank { "1.1.1.1" }
+            val secondaryDns = settings.secondaryDns.ifBlank { "8.8.8.8" }
             val established = runCatching {
                 val builder = Builder()
                     .setSession("JVC Tunnel - ${server.name}")
-                    .setMtu(1500)
-                    .addAddress("10.8.0.2", 24)
-                    .addDnsServer(settings.primaryDns)
-                    .addDnsServer(settings.secondaryDns)
+                    .setMtu(TUN_MTU)
+                    .addAddress("10.1.0.1", 24)
+                    .addDnsServer(primaryDns)
+                    .addDnsServer(secondaryDns)
 
                 if (settings.autoRouteEnabled) {
                     builder.addRoute("0.0.0.0", 0)
                 } else {
-                    builder.addRoute("10.8.0.0", 24)
+                    builder.addRoute("10.1.0.0", 24)
                 }
 
-                // Prevent routing loop for our own proxy sockets and Firebase sync
+                // Prevent routing loop for our own Xray-core outbound sockets and Firebase sync
                 runCatching { builder.addDisallowedApplication(packageName) }
 
                 builder.establish()
             }.getOrNull()
 
             if (established == null) {
+                engine.stopCore()
                 val msg = getString(R.string.error_vpn_permission_denied)
                 VPNManager.appendLog(LogLevel.ERROR, "TUN", msg)
                 VPNManager.updateTelemetryError(msg)
@@ -172,49 +196,109 @@ class JvcVpnService : VpnService() {
             }
 
             tunInterface = established
-            val tunIn = FileInputStream(established.fileDescriptor)
-            val tunOut = FileOutputStream(established.fileDescriptor)
-            val newRouter = TunPacketRouter(
-                tunInput = tunIn,
-                tunOutput = tunOut,
-                config = server,
-                primaryDns = settings.primaryDns,
-                allowInsecureTls = settings.allowInsecureTls,
-                engine = engine,
-                protectTcp = { sock -> protect(sock) },
-                protectUdp = { dgram -> protect(dgram) },
-                onLog = { msg -> VPNManager.appendLog(LogLevel.WARNING, "Router", msg) }
-            )
-            router = newRouter
-            routerJob = newRouter.runLoop(serviceScope)
+
+            // 4. Write hev-socks5-tunnel YAML config and attach native TUN -> SOCKS5 forwarder
+            val hevStart = runCatching {
+                val configFile = File(filesDir, "hev-tunnel.yml")
+                configFile.writeText(buildHevTunnelYaml(mtu = TUN_MTU, socksPort = V2RayEngine.LOCAL_SOCKS_PORT))
+                TProxyService.TProxyStartService(configFile.absolutePath, established.fd)
+            }
+
+            if (hevStart.isFailure) {
+                val err = hevStart.exceptionOrNull()?.localizedMessage ?: "Failed to start hev-socks5-tunnel"
+                VPNManager.appendLog(LogLevel.ERROR, "hev-socks5-tunnel", err)
+                cleanupActiveTunnelResources()
+                VPNManager.updateTelemetryError(err)
+                teardownForeground()
+                stopSelf()
+                return@launch
+            }
+            hevTunnelActive = true
 
             registerNetworkCallback()
             VPNManager.markConnected(server, latencyMs)
             VPNManager.appendLog(
                 LogLevel.SUCCESS,
                 "Tunnel",
-                "TUN established (10.8.0.2/24, DNS=${settings.primaryDns}). Connected to ${server.name} in ${latencyMs}ms"
+                "Xray (${engine.coreVersion()}) + hev-socks5-tunnel active (10.1.0.1/24, DNS=$primaryDns). Connected to ${server.name} in ${latencyMs}ms"
             )
 
-            startTelemetryLoop(server, newRouter)
+            // 5. Measure true end-to-end tunnel HTTP 204 delay asynchronously
+            serviceScope.launch {
+                val coreDelay = engine.measureCoreDelay()
+                if (coreDelay > 0 && engine.isCoreRunning()) {
+                    VPNManager.updateLatency(server.id, coreDelay)
+                    VPNManager.appendLog(LogLevel.INFO, "Latency", "Real tunnel delay for ${server.name}: ${coreDelay}ms")
+                }
+            }
+
+            startTelemetryLoop(server)
         }
     }
 
-    private fun startTelemetryLoop(server: VpnServerConfig, activeRouter: TunPacketRouter) {
+    private fun buildHevTunnelYaml(mtu: Int, socksPort: Int): String = """
+        tunnel:
+          mtu: $mtu
+        socks5:
+          port: $socksPort
+          address: 127.0.0.1
+          udp: 'udp'
+        misc:
+          task-stack-size: 81920
+          tcp-buffer-size: 65536
+          connect-timeout: 5000
+          read-write-timeout: 60000
+          log-file: stderr
+          log-level: warn
+    """.trimIndent()
+
+    private fun startTelemetryLoop(server: VpnServerConfig) {
         telemetryJob?.cancel()
         telemetryJob = serviceScope.launch {
-            var prevRx = 0L
-            var prevTx = 0L
+            var totalRx = 0L
+            var totalTx = 0L
+            var prevHevTx = 0L
+            var prevHevRx = 0L
             var seconds = 0L
+
             while (isActive && tunInterface != null) {
                 delay(1000L)
+                if (!engine.isCoreRunning()) {
+                    if (!userRequestedDisconnect) {
+                        VPNManager.appendLog(LogLevel.ERROR, "Xray", "Xray tunnel process stopped unexpectedly")
+                        teardownTunnel(VpnConnectionState.ERROR, "Xray core stopped unexpectedly")
+                        stopSelf()
+                    }
+                    break
+                }
+
                 seconds += 1L
-                val totalRx = activeRouter.rxBytes.get()
-                val totalTx = activeRouter.txBytes.get()
-                val dlBps = (totalRx - prevRx).coerceAtLeast(0L)
-                val ulBps = (totalTx - prevTx).coerceAtLeast(0L)
-                prevRx = totalRx
-                prevTx = totalTx
+                val (xrayUpDelta, xrayDownDelta) = engine.queryOutboundDeltaBytes()
+                val hevStats = if (hevTunnelActive) {
+                    runCatching { TProxyService.TProxyGetStats() }.getOrNull()
+                } else {
+                    null
+                }
+
+                var dlBps = xrayDownDelta.coerceAtLeast(0L)
+                var ulBps = xrayUpDelta.coerceAtLeast(0L)
+
+                if (hevStats != null && hevStats.size >= 4) {
+                    val hevTxNow = hevStats[1].coerceAtLeast(0L)
+                    val hevRxNow = hevStats[3].coerceAtLeast(0L)
+                    val hevTxDelta = (hevTxNow - prevHevTx).coerceAtLeast(0L)
+                    val hevRxDelta = (hevRxNow - prevHevRx).coerceAtLeast(0L)
+                    prevHevTx = hevTxNow
+                    prevHevRx = hevRxNow
+
+                    if (dlBps == 0L && ulBps == 0L && (hevTxDelta > 0L || hevRxDelta > 0L)) {
+                        dlBps = hevTxDelta
+                        ulBps = hevRxDelta
+                    }
+                }
+
+                totalRx += dlBps
+                totalTx += ulBps
 
                 VPNManager.updateTraffic(
                     downloadBps = dlBps,
@@ -271,10 +355,11 @@ class JvcVpnService : VpnService() {
     private fun cleanupActiveTunnelResources() {
         telemetryJob?.cancel()
         telemetryJob = null
-        routerJob?.cancel()
-        routerJob = null
-        router?.closeAllSessions()
-        router = null
+        if (hevTunnelActive) {
+            hevTunnelActive = false
+            runCatching { TProxyService.TProxyStopService() }
+        }
+        engine.stopCore()
         runCatching { tunInterface?.close() }
         tunInterface = null
     }
@@ -370,6 +455,7 @@ class JvcVpnService : VpnService() {
         const val ACTION_DISCONNECT = "com.example.vpn.ACTION_DISCONNECT"
         private const val CHANNEL_ID = "jvc_vpn_channel"
         private const val NOTIFICATION_ID = 7001
+        private const val TUN_MTU = 1500
 
         fun startConnect(context: Context) {
             val intent = Intent(context, JvcVpnService::class.java).apply {

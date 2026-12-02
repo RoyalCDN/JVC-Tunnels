@@ -55,11 +55,42 @@ beforeEach(async () => {
   }
 });
 
-test("Unauthenticated user cannot read or write any collection", async () => {
+test("Unauthenticated user cannot read private user docs or write servers/folders", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
-  await assertFails(unauthDb.collection("servers").where("enabled", "==", true).get());
-  await assertFails(unauthDb.collection("server_folders").where("enabled", "==", true).get());
+  await assertFails(unauthDb.collection("servers").get());
+  await assertFails(unauthDb.collection("server_folders").get());
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
+  await assertSucceeds(unauthDb.collection("servers").where("enabled", "==", true).get());
+  await assertSucceeds(unauthDb.collection("server_folders").where("enabled", "==", true).get());
+});
+
+test("App client check-in allows valid device registration and blocks tampering", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    unauthDb.collection("app_clients").doc("dev_test_001").set({
+      deviceId: "dev_test_001",
+      appVersion: "1.0",
+      language: "km",
+      createdAt: now,
+      lastActiveAt: now,
+    })
+  );
+
+  // Reject mismatched deviceId or ghost field
+  await assertFails(
+    unauthDb.collection("app_clients").doc("dev_test_002").set({
+      deviceId: "dev_other",
+      appVersion: "1.0",
+      language: "en",
+      createdAt: now,
+      lastActiveAt: now,
+    })
+  );
+
+  await assertSucceeds(unauthDb.collection("app_clients").get());
+  await assertFails(unauthDb.collection("app_clients").doc("dev_test_001").delete());
 });
 
 test("User profile creation prevents role/tier escalation and blocks cross-user access", async () => {
@@ -196,9 +227,12 @@ test("Spoofed unverified admin email is rejected; verified admin manages folders
     })
   );
 
-  // Regular user can list enabled servers using aligned filter, cannot list unfiltered or disabled
+  // Public/regular users can list enabled servers using aligned filter, cannot list unfiltered or disabled
   await assertSucceeds(
     aliceDb.collection("servers").where("enabled", "==", true).get()
+  );
+  await assertSucceeds(
+    testEnv.unauthenticatedContext().firestore().collection("servers").where("enabled", "==", true).get()
   );
   await assertFails(aliceDb.collection("servers").get());
   await assertFails(aliceDb.collection("servers").doc("srv_disabled").get());

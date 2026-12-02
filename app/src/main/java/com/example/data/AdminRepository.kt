@@ -15,9 +15,12 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
@@ -40,6 +43,30 @@ class AdminRepository(
         return user.isEmailVerified && user.email.equals(AuthRepository.BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)
     }
 
+    fun cloudAdminActiveFlow(): Flow<Boolean> = callbackFlow {
+        val emitCurrent = {
+            trySend(isCloudAdminActive())
+        }
+        emitCurrent()
+        val listener = FirebaseAuth.AuthStateListener { emitCurrent() }
+        auth.addAuthStateListener(listener)
+        awaitClose { auth.removeAuthStateListener(listener) }
+    }
+
+    fun observeAppUserCount(): Flow<Int> = flow {
+        val path = "app_clients"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snap -> snap.size().coerceAtLeast(1) }
+                .catch { error ->
+                    val root = unwrapFirestoreError(error)
+                    handleFirestoreError(root, OperationType.LIST, path)
+                    emit(1)
+                }
+        )
+    }
+
     private suspend fun isCloudAdminOrDocAdmin(): Boolean {
         val user = auth.currentUser ?: return false
         if (isCloudAdminActive()) return true
@@ -59,7 +86,9 @@ class AdminRepository(
                     .map { snap ->
                         val items = snap.toObjects(ServerFolder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                             .sortedBy { it.sortOrder }
-                        runCatching { dbHelper.localFolderDao().upsertAll(items.map { it.toEntity() }) }
+                        if (!snap.metadata.isFromCache || items.isNotEmpty()) {
+                            runCatching { dbHelper.localFolderDao().replaceAll(items.map { it.toEntity() }) }
+                        }
                         items
                     }
                     .catch { error ->
@@ -87,8 +116,12 @@ class AdminRepository(
                         val items = snap.toObjects(VpnServerConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                             .map { it.copy(sourceType = "PUBLISHED") }
                             .sortedBy { it.sortOrder }
-                        runCatching {
-                            dbHelper.cachedServerDao().upsertAll(items.map { it.toCachedEntity(ServerRepository.SYSTEM_OWNER_ID) })
+                        if (!snap.metadata.isFromCache || items.isNotEmpty()) {
+                            runCatching {
+                                dbHelper.cachedServerDao().replacePublishedServers(
+                                    items.map { it.toCachedEntity(ServerRepository.SYSTEM_OWNER_ID) }
+                                )
+                            }
                         }
                         items
                     }
@@ -337,6 +370,27 @@ class AdminRepository(
         }
         return if (count > 0) Result.success(count)
         else Result.failure(IllegalStateException("Failed to import system servers"))
+    }
+
+    suspend fun syncLocalSystemToCloud(): Result<Int> {
+        if (!isCloudAdminOrDocAdmin()) {
+            return Result.failure(IllegalStateException("Cloud Sync requires Admin verification (${AuthRepository.BOOTSTRAPPED_ADMIN_EMAIL})."))
+        }
+        return try {
+            ensureDefaultFoldersExist()
+            val localFolders = dbHelper.localFolderDao().observeAllFolders().first().map { it.toDomain() }
+            localFolders.forEach { folder -> saveFolder(folder) }
+            val localServers = dbHelper.cachedServerDao().observeAllSystemServers().first().map { it.toDomain() }
+            var synced = 0
+            localServers.forEach { srv ->
+                if (saveServer(srv).isSuccess) synced++
+            }
+            Result.success(synced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     suspend fun toggleServerEnabled(serverId: String, enabled: Boolean): Result<Unit> {

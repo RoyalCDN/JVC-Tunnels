@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.DataUsage
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
@@ -104,6 +105,7 @@ fun DashboardScreen(
     telemetry: VpnTelemetry,
     selectedServer: VpnServerConfig?,
     recentLogs: List<VpnLogItem>,
+    appUserCount: Int = 1,
     strings: AppStrings,
     onPowerClick: () -> Unit,
     onRefreshClick: () -> Unit,
@@ -185,53 +187,70 @@ fun DashboardScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.weight(1f)
             ) {
-                val displayName = userProfile?.displayName?.takeIf { it.isNotBlank() } ?: fallbackName
-                val avatarUrl = userProfile?.photoUrl ?: fallbackPhotoUrl
-                if (!avatarUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = avatarUrl,
-                        contentDescription = "User avatar",
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape),
-                        contentScale = ContentScale.Crop
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(EmeraldPrimary),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "JVC",
+                        color = PureWhite,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
                     )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(EmeraldPrimary),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = displayName.firstOrNull()?.uppercase() ?: "J",
-                            color = PureWhite,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp
-                        )
-                    }
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Column {
                     Text(
-                        text = displayName,
+                        text = strings.appTitle,
                         style = MaterialTheme.typography.titleMedium,
                         color = TextDark,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = if (userProfile?.planTier == "premium") MintContainer else Color(0xFFEDF2EF)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = (userProfile?.planTier ?: "free").uppercase(),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (userProfile?.planTier == "premium") EmeraldDeep else TextMuted,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MintContainer
+                        ) {
+                            Text(
+                                text = "VLESS • VMESS",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = EmeraldDeep,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MintCard,
+                            border = BorderStroke(1.dp, SoftBorder),
+                            modifier = Modifier.testTag("dashboard_user_count_badge")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Group,
+                                    contentDescription = strings.appUsersLabel,
+                                    tint = EmeraldPrimary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = "$appUserCount ${strings.appUsersLabel}",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = EmeraldDeep
+                                )
+                            }
+                        }
                     }
                 }
             }
