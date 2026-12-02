@@ -33,7 +33,7 @@ jobs:
       - name: Check & Generate Gradle Wrapper
         run: |
           if [ ! -f gradlew ]; then
-            gradle wrapper
+            gradle wrapper --gradle-version 8.7
           fi
           chmod +x gradlew
 
@@ -48,37 +48,7 @@ jobs:
           if [ -n "${{ secrets.GOOGLE_SERVICES_JSON }}" ]; then
             echo "${{ secrets.GOOGLE_SERVICES_JSON }}" | base64 --decode > app/google-services.json
           elif [ ! -f app/google-services.json ]; then
-            cat <<EOF > app/google-services.json
-          {
-            "project_info": {
-              "project_number": "000000000000",
-              "project_id": "jvc-tunnel-placeholder",
-              "storage_bucket": "jvc-tunnel-placeholder.appspot.com"
-            },
-            "client": [
-              {
-                "client_info": {
-                  "mobilesdk_app_id": "1:000000000000:android:0000000000000000",
-                  "android_client_info": {
-                    "package_name": "$PKG_NAME"
-                  }
-                },
-                "oauth_client": [],
-                "api_key": [
-                  {
-                    "current_key": "AIzaSyDummyKeyForCIBuildOnly000000000"
-                  }
-                ],
-                "services": {
-                  "appinvite_service": {
-                    "other_platform_oauth_client": []
-                  }
-                }
-              }
-            ],
-            "configuration_version": "1"
-          }
-          EOF
+            python3 -c "import json; data={'project_info':{'project_number':'000000000000','project_id':'jvc-tunnel-placeholder','storage_bucket':'jvc-tunnel-placeholder.appspot.com'},'client':[{'client_info':{'mobilesdk_app_id':'1:000000000000:android:0000000000000000','android_client_info':{'package_name':'$PKG_NAME'}},'oauth_client':[],'api_key':[{'current_key':'AIzaSyDummyKeyForCIBuildOnly000000000'}],'services':{'appinvite_service':{'other_platform_oauth_client':[]}}}],'configuration_version':'1'}; open('app/google-services.json','w').write(json.dumps(data, indent=2))"
           fi
 
       - name: Generate Debug Keystore
@@ -92,7 +62,7 @@ jobs:
           fi
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --stacktrace
+        run: ./gradlew assembleDebug --console=plain --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
