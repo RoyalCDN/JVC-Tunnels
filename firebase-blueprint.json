@@ -1,0 +1,178 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account and subscription tier metadata.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "displayName": { "type": "string", "description": "User display name" },
+        "email": { "type": "string", "description": "User Google email" },
+        "photoUrl": { "type": "string", "description": "Optional avatar URL" },
+        "planTier": { "type": "string", "enum": ["free", "premium"], "description": "Subscription tier" },
+        "accountStatus": { "type": "string", "enum": ["active", "suspended"], "description": "Account access state" },
+        "role": { "type": "string", "enum": ["user", "admin"], "description": "Access role" },
+        "preferredLanguage": { "type": "string", "enum": ["en", "km"], "description": "UI language preference" },
+        "expiresAt": { "type": "string", "format": "date-time", "description": "Optional premium expiration timestamp" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "displayName", "email", "planTier", "accountStatus", "role", "createdAt", "updatedAt"]
+    },
+    "ServerFolder": {
+      "title": "ServerFolder",
+      "description": "Carrier or regional server folder published by admins.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Folder display name" },
+        "carrierTag": { "type": "string", "description": "Carrier group tag such as Metfone, Cellcard, Smart, Other" },
+        "sortOrder": { "type": "integer", "description": "Display sort priority" },
+        "enabled": { "type": "boolean", "description": "Whether folder is visible to users" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["name", "carrierTag", "sortOrder", "enabled", "createdAt", "updatedAt"]
+    },
+    "VpnServer": {
+      "title": "VpnServer",
+      "description": "Published V2Ray VLESS/VMess server endpoint.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Server label" },
+        "folderId": { "type": "string", "description": "Parent ServerFolder document ID" },
+        "carrierGroup": { "type": "string", "description": "Metfone, Cellcard, Smart, or Other" },
+        "countryCode": { "type": "string", "description": "Two-letter ISO country code" },
+        "host": { "type": "string", "description": "Server hostname or IP" },
+        "port": { "type": "integer", "description": "TCP/UDP port 1..65535" },
+        "protocol": { "type": "string", "enum": ["VLESS", "VMESS"], "description": "Proxy protocol" },
+        "transport": { "type": "string", "enum": ["TCP", "WS"], "description": "Transport network" },
+        "security": { "type": "string", "enum": ["NONE", "TLS", "REALITY"], "description": "Transport security" },
+        "uuid": { "type": "string", "description": "Client UUID" },
+        "alterId": { "type": "integer", "description": "VMess alterId" },
+        "wsPath": { "type": "string", "description": "Optional WebSocket path" },
+        "wsHost": { "type": "string", "description": "Optional WebSocket Host header" },
+        "sni": { "type": "string", "description": "Optional TLS/Reality SNI" },
+        "publicKey": { "type": "string", "description": "Optional Reality public key" },
+        "shortId": { "type": "string", "description": "Optional Reality shortId" },
+        "tier": { "type": "string", "enum": ["free", "premium"], "description": "Access tier" },
+        "enabled": { "type": "boolean", "description": "Whether server is active" },
+        "sortOrder": { "type": "integer", "description": "Display sort order" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["name", "folderId", "carrierGroup", "countryCode", "host", "port", "protocol", "transport", "security", "uuid", "alterId", "tier", "enabled", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "PublishedSubscription": {
+      "title": "PublishedSubscription",
+      "description": "Admin-managed remote subscription feed.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Subscription name" },
+        "url": { "type": "string", "description": "HTTPS subscription URL" },
+        "folderId": { "type": "string", "description": "Target folder ID" },
+        "enabled": { "type": "boolean", "description": "Whether subscription feed is active" },
+        "autoUpdateHours": { "type": "integer", "description": "Auto-refresh interval in hours" },
+        "serverCount": { "type": "integer", "description": "Last parsed server count" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["name", "url", "folderId", "enabled", "autoUpdateHours", "serverCount", "createdAt", "updatedAt"]
+    },
+    "UserServerConfig": {
+      "title": "UserServerConfig",
+      "description": "User-imported or favorited custom VPN configuration.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID" },
+        "name": { "type": "string", "description": "Server display name" },
+        "folderId": { "type": "string", "description": "Folder identifier" },
+        "carrierGroup": { "type": "string", "description": "Carrier group" },
+        "countryCode": { "type": "string", "description": "Country code" },
+        "host": { "type": "string", "description": "Server host" },
+        "port": { "type": "integer", "description": "Server port" },
+        "protocol": { "type": "string", "enum": ["VLESS", "VMESS"], "description": "Protocol" },
+        "transport": { "type": "string", "enum": ["TCP", "WS"], "description": "Transport" },
+        "security": { "type": "string", "enum": ["NONE", "TLS", "REALITY"], "description": "Security" },
+        "uuid": { "type": "string", "description": "UUID" },
+        "alterId": { "type": "integer", "description": "AlterId" },
+        "wsPath": { "type": "string", "description": "Optional WS path" },
+        "wsHost": { "type": "string", "description": "Optional WS host" },
+        "sni": { "type": "string", "description": "Optional SNI" },
+        "publicKey": { "type": "string", "description": "Optional Reality public key" },
+        "shortId": { "type": "string", "description": "Optional Reality shortId" },
+        "favorite": { "type": "boolean", "description": "Favorite flag" },
+        "sourceType": { "type": "string", "enum": ["CLIPBOARD", "QR", "FILE", "SUBSCRIPTION", "MANUAL"], "description": "Import source" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["userId", "name", "folderId", "carrierGroup", "countryCode", "host", "port", "protocol", "transport", "security", "uuid", "alterId", "favorite", "sourceType", "createdAt", "updatedAt"]
+    },
+    "UserSubscription": {
+      "title": "UserSubscription",
+      "description": "User-added remote subscription URL.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID" },
+        "name": { "type": "string", "description": "Subscription name" },
+        "url": { "type": "string", "description": "HTTPS/HTTP subscription URL" },
+        "carrierGroup": { "type": "string", "description": "Target carrier folder group" },
+        "autoUpdate": { "type": "boolean", "description": "Auto-update enabled" },
+        "autoUpdateHours": { "type": "integer", "description": "Update interval in hours" },
+        "serverCount": { "type": "integer", "description": "Number of parsed servers" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["userId", "name", "url", "carrierGroup", "autoUpdate", "autoUpdateHours", "serverCount", "createdAt", "updatedAt"]
+    },
+    "ConnectionSession": {
+      "title": "ConnectionSession",
+      "description": "Recorded VPN tunnel session telemetry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID" },
+        "serverId": { "type": "string", "description": "Connected server ID" },
+        "serverName": { "type": "string", "description": "Connected server name" },
+        "protocol": { "type": "string", "description": "Protocol used" },
+        "status": { "type": "string", "enum": ["CONNECTED", "DISCONNECTED", "ERROR"], "description": "Final session status" },
+        "durationSeconds": { "type": "integer", "description": "Session duration in seconds" },
+        "rxBytes": { "type": "integer", "description": "Downloaded bytes" },
+        "txBytes": { "type": "integer", "description": "Uploaded bytes" },
+        "latencyMs": { "type": "integer", "description": "Measured server latency in ms" },
+        "errorMessage": { "type": "string", "description": "Optional error summary" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["userId", "serverId", "serverName", "protocol", "status", "durationSeconds", "rxBytes", "txBytes", "latencyMs", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user account profile and subscription tier"
+    },
+    "/server_folders/{folderId}": {
+      "schema": { "$ref": "#/entities/ServerFolder" },
+      "description": "Admin-managed VPN server folders (Metfone, Cellcard, Other)"
+    },
+    "/servers/{serverId}": {
+      "schema": { "$ref": "#/entities/VpnServer" },
+      "description": "Admin-published VLESS and VMess VPN servers"
+    },
+    "/subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/PublishedSubscription" },
+      "description": "Admin-published VPN subscription links"
+    },
+    "/users/{userId}/local_configs/{configId}": {
+      "schema": { "$ref": "#/entities/UserServerConfig" },
+      "description": "User's personal imported VPN configs"
+    },
+    "/users/{userId}/subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/UserSubscription" },
+      "description": "User's personal subscription URLs"
+    },
+    "/users/{userId}/connection_history/{historyId}": {
+      "schema": { "$ref": "#/entities/ConnectionSession" },
+      "description": "User's VPN session history and data usage logs"
+    }
+  }
+}

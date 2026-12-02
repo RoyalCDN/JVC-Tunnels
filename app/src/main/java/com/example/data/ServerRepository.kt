@@ -1,0 +1,311 @@
+package com.example.data
+
+import android.content.Context
+import com.example.R
+import com.example.model.ConnectionSession
+import com.example.model.PublishedSubscription
+import com.example.model.ServerFolder
+import com.example.model.UserSubscription
+import com.example.model.VpnServerConfig
+import com.example.model.VpnTelemetry
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import java.util.UUID
+
+class ServerRepository(
+    private val db: FirebaseFirestore,
+    private val dbHelper: DatabaseHelper,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    constructor(context: Context) : this(
+        db = FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        ),
+        dbHelper = DatabaseHelper.getInstance(context.applicationContext)
+    )
+
+    private fun requireUserId(): String =
+        auth.currentUser?.uid ?: throw IllegalStateException("User must be signed in before accessing Firestore.")
+
+    fun observePublishedFolders(): Flow<List<ServerFolder>> = flow {
+        val uid = requireUserId()
+        val path = "server_folders"
+        emitAll(
+            db.collection(path)
+                .whereEqualTo("enabled", true)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(ServerFolder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.sortOrder }
+                }
+                .catch { error ->
+                    val root = unwrapFirestoreError(error)
+                    if (auth.currentUser?.uid == uid) handleFirestoreError(root, OperationType.LIST, path)
+                    throw error
+                }
+        )
+    }
+
+    fun observePublishedServers(): Flow<List<VpnServerConfig>> = flow {
+        val uid = requireUserId()
+        val path = "servers"
+        emitAll(
+            db.collection(path)
+                .whereEqualTo("enabled", true)
+                .snapshots()
+                .map { snap ->
+                    val items = snap.toObjects(VpnServerConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .map { it.copy(sourceType = "PUBLISHED") }
+                        .sortedBy { it.sortOrder }
+                    runCatching {
+                        dbHelper.cachedServerDao().upsertAll(items.map { it.toCachedEntity(uid) })
+                    }
+                    items
+                }
+                .catch { error ->
+                    val root = unwrapFirestoreError(error)
+                    if (auth.currentUser?.uid == uid) handleFirestoreError(root, OperationType.LIST, path)
+                    throw error
+                }
+        )
+    }
+
+    fun observePublishedSubscriptions(): Flow<List<PublishedSubscription>> = flow {
+        val uid = requireUserId()
+        val path = "subscriptions"
+        emitAll(
+            db.collection(path)
+                .whereEqualTo("enabled", true)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(PublishedSubscription::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val root = unwrapFirestoreError(error)
+                    if (auth.currentUser?.uid == uid) handleFirestoreError(root, OperationType.LIST, path)
+                    throw error
+                }
+        )
+    }
+
+    fun observeUserLocalConfigs(userId: String): Flow<List<VpnServerConfig>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "User mismatch" }
+        val path = "users/$userId/local_configs"
+        emitAll(
+            db.collection("users").document(userId).collection("local_configs")
+                .snapshots()
+                .map { snap ->
+                    val items = snap.toObjects(VpnServerConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    runCatching {
+                        dbHelper.cachedServerDao().upsertAll(items.map { it.toCachedEntity(uid) })
+                    }
+                    items
+                }
+                .catch { error ->
+                    val root = unwrapFirestoreError(error)
+                    if (auth.currentUser?.uid == uid) handleFirestoreError(root, OperationType.LIST, path)
+                    throw error
+                }
+        )
+    }
+
+    fun observeUserSubscriptions(userId: String): Flow<List<UserSubscription>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "User mismatch" }
+        val path = "users/$userId/subscriptions"
+        emitAll(
+            db.collection("users").document(userId).collection("subscriptions")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(UserSubscription::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val root = unwrapFirestoreError(error)
+                    if (auth.currentUser?.uid == uid) handleFirestoreError(root, OperationType.LIST, path)
+                    throw error
+                }
+        )
+    }
+
+    fun observeConnectionHistory(userId: String): Flow<List<ConnectionSession>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "User mismatch" }
+        val path = "users/$userId/connection_history"
+        emitAll(
+            db.collection("users").document(userId).collection("connection_history")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(ConnectionSession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt?.seconds ?: 0L }
+                }
+                .catch { error ->
+                    val root = unwrapFirestoreError(error)
+                    if (auth.currentUser?.uid == uid) handleFirestoreError(root, OperationType.LIST, path)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveUserConfig(userId: String, config: VpnServerConfig): Result<Unit> {
+        val docId = config.id.takeIf { it.isNotBlank() && it.matches(ID_REGEX) }
+            ?: "cfg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val path = "users/$userId/local_configs/$docId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Cross-user write rejected" }
+            val docRef = db.collection("users").document(userId)
+                .collection("local_configs").document(docId)
+            val exists = docRef.get().await().exists()
+            if (!exists) {
+                val payload = mapOf(
+                    "userId" to uid,
+                    "name" to config.name.take(80),
+                    "folderId" to config.folderId.ifBlank { "other" }.take(128),
+                    "carrierGroup" to config.carrierGroup.ifBlank { "Other" }.take(40),
+                    "countryCode" to config.countryCode.ifBlank { "SG" }.take(8),
+                    "host" to config.host.take(255),
+                    "port" to config.port.coerceIn(1L, 65535L),
+                    "protocol" to config.protocolEnum.name,
+                    "transport" to config.transportEnum.name,
+                    "security" to config.securityEnum.name,
+                    "uuid" to config.uuid.take(64),
+                    "alterId" to config.alterId.coerceIn(0L, 64L),
+                    "wsPath" to config.wsPath?.take(200),
+                    "wsHost" to config.wsHost?.take(255),
+                    "sni" to config.sni?.take(255),
+                    "publicKey" to config.publicKey?.take(128),
+                    "shortId" to config.shortId?.take(32),
+                    "favorite" to config.favorite,
+                    "sourceType" to (if (config.sourceType == "PUBLISHED") "MANUAL" else config.sourceType),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                docRef.set(payload).await()
+            } else {
+                val updatePayload = mutableMapOf<String, Any>(
+                    "name" to config.name.take(80),
+                    "folderId" to config.folderId.ifBlank { "other" }.take(128),
+                    "carrierGroup" to config.carrierGroup.ifBlank { "Other" }.take(40),
+                    "countryCode" to config.countryCode.ifBlank { "SG" }.take(8),
+                    "host" to config.host.take(255),
+                    "port" to config.port.coerceIn(1L, 65535L),
+                    "protocol" to config.protocolEnum.name,
+                    "transport" to config.transportEnum.name,
+                    "security" to config.securityEnum.name,
+                    "uuid" to config.uuid.take(64),
+                    "alterId" to config.alterId.coerceIn(0L, 64L),
+                    "favorite" to config.favorite,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                config.wsPath?.let { updatePayload["wsPath"] = it.take(200) }
+                config.wsHost?.let { updatePayload["wsHost"] = it.take(255) }
+                config.sni?.let { updatePayload["sni"] = it.take(255) }
+                config.publicKey?.let { updatePayload["publicKey"] = it.take(128) }
+                config.shortId?.let { updatePayload["shortId"] = it.take(32) }
+                docRef.update(updatePayload).await()
+            }
+            dbHelper.cachedServerDao().upsertAll(listOf(config.copy(id = docId, userId = uid).toCachedEntity(uid)))
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleUserConfigFavorite(userId: String, config: VpnServerConfig): Result<Unit> {
+        val path = "users/$userId/local_configs/${config.id}"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Cross-user write rejected" }
+            db.collection("users").document(userId)
+                .collection("local_configs").document(config.id)
+                .update(
+                    mapOf(
+                        "favorite" to !config.favorite,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteUserConfig(userId: String, configId: String): Result<Unit> {
+        val path = "users/$userId/local_configs/$configId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Cross-user delete rejected" }
+            db.collection("users").document(userId)
+                .collection("local_configs").document(configId)
+                .delete().await()
+            dbHelper.cachedServerDao().deleteById(configId)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordConnectionSession(userId: String, telemetry: VpnTelemetry): Result<Unit> {
+        val server = telemetry.activeServer ?: return Result.success(Unit)
+        val docId = "sess_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val path = "users/$userId/connection_history/$docId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Cross-user write rejected" }
+            val statusStr = when (telemetry.state.name) {
+                "CONNECTED" -> "CONNECTED"
+                "ERROR" -> "ERROR"
+                else -> "DISCONNECTED"
+            }
+            val payload = mapOf(
+                "userId" to uid,
+                "serverId" to server.id.ifBlank { "unknown" }.take(128),
+                "serverName" to server.name.ifBlank { server.host }.take(80),
+                "protocol" to server.protocol.take(32),
+                "status" to statusStr,
+                "durationSeconds" to telemetry.durationSeconds.coerceIn(0L, 31536000L),
+                "rxBytes" to telemetry.totalRxBytes.coerceAtLeast(0L),
+                "txBytes" to telemetry.totalTxBytes.coerceAtLeast(0L),
+                "latencyMs" to (telemetry.latencyMs?.toLong() ?: -1L).coerceIn(-1L, 60000L),
+                "errorMessage" to telemetry.errorMessage?.take(300),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            db.collection("users").document(userId)
+                .collection("connection_history").document(docId)
+                .set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        private val ID_REGEX = Regex("^[a-zA-Z0-9_\\-]+$")
+    }
+}

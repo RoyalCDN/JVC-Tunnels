@@ -1,0 +1,6 @@
+{
+  "name": "JVC Tunnel",
+  "description": "Android VPN client supporting V2Ray, VMess, and VLESS protocols with server folders, subscriptions, live speed telemetry, and Firebase admin sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

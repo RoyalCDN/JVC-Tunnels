@@ -1,0 +1,277 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == 'sovannloch@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() ||
+        (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        data.planTier in ['free', 'premium'] &&
+        data.accountStatus in ['active', 'suspended'] &&
+        data.role in ['user', 'admin'] &&
+        (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+        (!('preferredLanguage' in data) || data.preferredLanguage in ['en', 'km']) &&
+        (!('expiresAt' in data) || data.expiresAt is timestamp) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidServerFolder(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        data.carrierTag is string && data.carrierTag.size() >= 1 && data.carrierTag.size() <= 32 &&
+        data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+        data.enabled is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidVpnServer(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.folderId is string && isValidId(data.folderId) &&
+        data.carrierGroup is string && data.carrierGroup.size() >= 1 && data.carrierGroup.size() <= 40 &&
+        data.countryCode is string && data.countryCode.size() >= 2 && data.countryCode.size() <= 8 &&
+        data.host is string && data.host.size() >= 1 && data.host.size() <= 255 &&
+        data.port is int && data.port >= 1 && data.port <= 65535 &&
+        data.protocol in ['VLESS', 'VMESS'] &&
+        data.transport in ['TCP', 'WS'] &&
+        data.security in ['NONE', 'TLS', 'REALITY'] &&
+        data.uuid is string && data.uuid.size() >= 1 && data.uuid.size() <= 64 &&
+        data.alterId is int && data.alterId >= 0 && data.alterId <= 64 &&
+        (!('wsPath' in data) || (data.wsPath is string && data.wsPath.size() <= 200)) &&
+        (!('wsHost' in data) || (data.wsHost is string && data.wsHost.size() <= 255)) &&
+        (!('sni' in data) || (data.sni is string && data.sni.size() <= 255)) &&
+        (!('publicKey' in data) || (data.publicKey is string && data.publicKey.size() <= 128)) &&
+        (!('shortId' in data) || (data.shortId is string && data.shortId.size() <= 32)) &&
+        data.tier in ['free', 'premium'] &&
+        data.enabled is bool &&
+        data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPublishedSubscription(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.url is string && data.url.size() >= 8 && data.url.size() <= 512 &&
+        data.url.matches('^https?://.*') &&
+        data.folderId is string && isValidId(data.folderId) &&
+        data.enabled is bool &&
+        data.autoUpdateHours is int && data.autoUpdateHours >= 1 && data.autoUpdateHours <= 720 &&
+        data.serverCount is int && data.serverCount >= 0 && data.serverCount <= 5000 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUserServerConfig(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.folderId is string && data.folderId.size() >= 1 && data.folderId.size() <= 128 &&
+        data.carrierGroup is string && data.carrierGroup.size() >= 1 && data.carrierGroup.size() <= 40 &&
+        data.countryCode is string && data.countryCode.size() >= 2 && data.countryCode.size() <= 8 &&
+        data.host is string && data.host.size() >= 1 && data.host.size() <= 255 &&
+        data.port is int && data.port >= 1 && data.port <= 65535 &&
+        data.protocol in ['VLESS', 'VMESS'] &&
+        data.transport in ['TCP', 'WS'] &&
+        data.security in ['NONE', 'TLS', 'REALITY'] &&
+        data.uuid is string && data.uuid.size() >= 1 && data.uuid.size() <= 64 &&
+        data.alterId is int && data.alterId >= 0 && data.alterId <= 64 &&
+        (!('wsPath' in data) || (data.wsPath is string && data.wsPath.size() <= 200)) &&
+        (!('wsHost' in data) || (data.wsHost is string && data.wsHost.size() <= 255)) &&
+        (!('sni' in data) || (data.sni is string && data.sni.size() <= 255)) &&
+        (!('publicKey' in data) || (data.publicKey is string && data.publicKey.size() <= 128)) &&
+        (!('shortId' in data) || (data.shortId is string && data.shortId.size() <= 32)) &&
+        data.favorite is bool &&
+        data.sourceType in ['CLIPBOARD', 'QR', 'FILE', 'SUBSCRIPTION', 'MANUAL'] &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUserSubscription(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.url is string && data.url.size() >= 8 && data.url.size() <= 512 &&
+        data.url.matches('^https?://.*') &&
+        data.carrierGroup is string && data.carrierGroup.size() >= 1 && data.carrierGroup.size() <= 40 &&
+        data.autoUpdate is bool &&
+        data.autoUpdateHours is int && data.autoUpdateHours >= 1 && data.autoUpdateHours <= 720 &&
+        data.serverCount is int && data.serverCount >= 0 && data.serverCount <= 5000 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidConnectionSession(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.serverId is string && data.serverId.size() >= 1 && data.serverId.size() <= 128 &&
+        data.serverName is string && data.serverName.size() >= 1 && data.serverName.size() <= 80 &&
+        data.protocol is string && data.protocol.size() >= 1 && data.protocol.size() <= 32 &&
+        data.status in ['CONNECTED', 'DISCONNECTED', 'ERROR'] &&
+        data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 31536000 &&
+        data.rxBytes is int && data.rxBytes >= 0 &&
+        data.txBytes is int && data.txBytes >= 0 &&
+        data.latencyMs is int && data.latencyMs >= -1 && data.latencyMs <= 60000 &&
+        (!('errorMessage' in data) || (data.errorMessage is string && data.errorMessage.size() <= 300)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isBootstrappedAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrappedAdmin();
+
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().planTier == 'free' &&
+        incoming().accountStatus == 'active' &&
+        incoming().role == 'user' &&
+        !('expiresAt' in incoming()) &&
+        incoming().keys().hasAll(['userId', 'displayName', 'email', 'planTier', 'accountStatus', 'role', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'planTier', 'accountStatus', 'role', 'preferredLanguage', 'createdAt', 'updatedAt']) &&
+        isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'planTier', 'accountStatus', 'role', 'preferredLanguage', 'expiresAt', 'createdAt', 'updatedAt']) &&
+        (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'planTier', 'accountStatus', 'role', 'expiresAt', 'preferredLanguage', 'updatedAt'])) ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'preferredLanguage', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /local_configs/{configId} {
+        allow get: if isValidId(userId) && isValidId(configId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(configId) && isOwner(userId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'name', 'folderId', 'carrierGroup', 'countryCode', 'host', 'port', 'protocol', 'transport', 'security', 'uuid', 'alterId', 'favorite', 'sourceType', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'name', 'folderId', 'carrierGroup', 'countryCode', 'host', 'port', 'protocol', 'transport', 'security', 'uuid', 'alterId', 'wsPath', 'wsHost', 'sni', 'publicKey', 'shortId', 'favorite', 'sourceType', 'createdAt', 'updatedAt']) &&
+          isValidUserServerConfig(incoming());
+        allow update: if isValidId(userId) && isValidId(configId) && isOwner(userId) &&
+          isValidUserServerConfig(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'folderId', 'carrierGroup', 'countryCode', 'host', 'port', 'protocol', 'transport', 'security', 'uuid', 'alterId', 'wsPath', 'wsHost', 'sni', 'publicKey', 'shortId', 'favorite', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(configId) && isOwner(userId);
+      }
+
+      match /subscriptions/{subId} {
+        allow get: if isValidId(userId) && isValidId(subId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(subId) && isOwner(userId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'name', 'url', 'carrierGroup', 'autoUpdate', 'autoUpdateHours', 'serverCount', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'name', 'url', 'carrierGroup', 'autoUpdate', 'autoUpdateHours', 'serverCount', 'createdAt', 'updatedAt']) &&
+          isValidUserSubscription(incoming());
+        allow update: if isValidId(userId) && isValidId(subId) && isOwner(userId) &&
+          isValidUserSubscription(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'url', 'carrierGroup', 'autoUpdate', 'autoUpdateHours', 'serverCount', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(subId) && isOwner(userId);
+      }
+
+      match /connection_history/{historyId} {
+        allow get: if isValidId(userId) && isValidId(historyId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(historyId) && isOwner(userId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'serverId', 'serverName', 'protocol', 'status', 'durationSeconds', 'rxBytes', 'txBytes', 'latencyMs', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'serverId', 'serverName', 'protocol', 'status', 'durationSeconds', 'rxBytes', 'txBytes', 'latencyMs', 'errorMessage', 'createdAt', 'updatedAt']) &&
+          isValidConnectionSession(incoming());
+        allow update: if isValidId(userId) && isValidId(historyId) && isOwner(userId) &&
+          isValidConnectionSession(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'durationSeconds', 'rxBytes', 'txBytes', 'latencyMs', 'errorMessage', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(historyId) && isOwner(userId);
+      }
+    }
+
+    match /server_folders/{folderId} {
+      allow get: if isValidId(folderId) && ((isSignedIn() && existing().enabled == true) || isAdmin());
+      allow list: if (isSignedIn() && existing().enabled == true) || isBootstrappedAdmin();
+      allow create: if isValidId(folderId) && isAdmin() &&
+        incoming().keys().hasAll(['name', 'carrierTag', 'sortOrder', 'enabled', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['name', 'carrierTag', 'sortOrder', 'enabled', 'createdAt', 'updatedAt']) &&
+        isValidServerFolder(incoming());
+      allow update: if isValidId(folderId) && isAdmin() &&
+        isValidServerFolder(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'carrierTag', 'sortOrder', 'enabled', 'updatedAt']);
+      allow delete: if isValidId(folderId) && isAdmin();
+    }
+
+    match /servers/{serverId} {
+      allow get: if isValidId(serverId) && ((isSignedIn() && existing().enabled == true) || isAdmin());
+      allow list: if (isSignedIn() && existing().enabled == true) || isBootstrappedAdmin();
+      allow create: if isValidId(serverId) && isAdmin() &&
+        incoming().keys().hasAll(['name', 'folderId', 'carrierGroup', 'countryCode', 'host', 'port', 'protocol', 'transport', 'security', 'uuid', 'alterId', 'tier', 'enabled', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['name', 'folderId', 'carrierGroup', 'countryCode', 'host', 'port', 'protocol', 'transport', 'security', 'uuid', 'alterId', 'wsPath', 'wsHost', 'sni', 'publicKey', 'shortId', 'tier', 'enabled', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        isValidVpnServer(incoming()) &&
+        exists(/databases/$(database)/documents/server_folders/$(incoming().folderId));
+      allow update: if isValidId(serverId) && isAdmin() &&
+        isValidVpnServer(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'folderId', 'carrierGroup', 'countryCode', 'host', 'port', 'protocol', 'transport', 'security', 'uuid', 'alterId', 'wsPath', 'wsHost', 'sni', 'publicKey', 'shortId', 'tier', 'enabled', 'sortOrder', 'updatedAt']);
+      allow delete: if isValidId(serverId) && isAdmin();
+    }
+
+    match /subscriptions/{subId} {
+      allow get: if isValidId(subId) && ((isSignedIn() && existing().enabled == true) || isAdmin());
+      allow list: if (isSignedIn() && existing().enabled == true) || isBootstrappedAdmin();
+      allow create: if isValidId(subId) && isAdmin() &&
+        incoming().keys().hasAll(['name', 'url', 'folderId', 'enabled', 'autoUpdateHours', 'serverCount', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['name', 'url', 'folderId', 'enabled', 'autoUpdateHours', 'serverCount', 'createdAt', 'updatedAt']) &&
+        isValidPublishedSubscription(incoming());
+      allow update: if isValidId(subId) && isAdmin() &&
+        isValidPublishedSubscription(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'url', 'folderId', 'enabled', 'autoUpdateHours', 'serverCount', 'updatedAt']);
+      allow delete: if isValidId(subId) && isAdmin();
+    }
+  }
+}

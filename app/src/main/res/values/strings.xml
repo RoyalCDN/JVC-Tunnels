@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">JVC Tunnel</string>
+    <string name="vpn_notification_channel_name">VPN Connection Status</string>
+    <string name="vpn_notification_channel_desc">Displays active VPN tunnel status, speed, and quick disconnect controls.</string>
+    <string name="vpn_status_connected">Connected</string>
+    <string name="vpn_status_connecting">Connecting</string>
+    <string name="vpn_status_disconnected">Disconnected</string>
+    <string name="vpn_status_reconnecting">Reconnecting</string>
+    <string name="vpn_action_disconnect">Disconnect</string>
+    <string name="khmer_subtitle">ការពារឯកជនភាព និងបង្កើនល្បឿនអ៊ីនធឺណិតរបស់អ្នក</string>
+    <string name="telegram_support_handle">@CDLSK7</string>
+    <string name="telegram_support_url">https://t.me/CDLSK7</string>
+    <string name="error_invalid_config">Invalid VPN configuration</string>
+    <string name="error_vpn_permission_denied">VPN permission is required to establish the encrypted tunnel.</string>
+</resources>

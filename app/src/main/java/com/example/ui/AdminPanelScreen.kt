@@ -1,0 +1,570 @@
+package com.example.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.model.PublishedSubscription
+import com.example.model.ServerFolder
+import com.example.model.UserProfile
+import com.example.model.VpnProtocol
+import com.example.model.VpnSecurity
+import com.example.model.VpnServerConfig
+import com.example.model.VpnTransport
+import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.ErrorCrimson
+import com.example.ui.theme.MintSurface
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SoftBorder
+import com.example.ui.theme.TextDark
+import com.example.ui.theme.TextMuted
+import com.example.vpn.ConfigurationParser
+import com.google.firebase.Timestamp
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AdminPanelScreen(
+    adminViewModel: AdminViewModel,
+    onBack: () -> Unit
+) {
+    BackHandler(onBack = onBack)
+
+    val folders by adminViewModel.folders.collectAsStateWithLifecycle()
+    val servers by adminViewModel.servers.collectAsStateWithLifecycle()
+    val users by adminViewModel.users.collectAsStateWithLifecycle()
+    val subscriptions by adminViewModel.subscriptions.collectAsStateWithLifecycle()
+    val statusMsg by adminViewModel.statusMessage.collectAsStateWithLifecycle()
+
+    var tabIndex by remember { mutableIntStateOf(0) }
+    var editingServer by remember { mutableStateOf<VpnServerConfig?>(null) }
+    var showCreateServer by remember { mutableStateOf(false) }
+    var showCreateFolder by remember { mutableStateOf(false) }
+    var showCreateSub by remember { mutableStateOf(false) }
+    var editingUser by remember { mutableStateOf<UserProfile?>(null) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("JVC Admin Panel", fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("admin_back_btn")) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = PureWhite)
+            )
+        },
+        containerColor = MintSurface
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            if (statusMsg != null) {
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    colors = CardDefaults.cardColors(containerColor = PureWhite),
+                    border = BorderStroke(1.dp, EmeraldPrimary)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(statusMsg.orEmpty(), color = TextDark, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { adminViewModel.consumeStatus() }) { Text("OK") }
+                    }
+                }
+            }
+
+            TabRow(selectedTabIndex = tabIndex, containerColor = PureWhite) {
+                Tab(selected = tabIndex == 0, onClick = { tabIndex = 0 }, text = { Text("Servers (${servers.size})") })
+                Tab(selected = tabIndex == 1, onClick = { tabIndex = 1 }, text = { Text("Folders (${folders.size})") })
+                Tab(selected = tabIndex == 2, onClick = { tabIndex = 2 }, text = { Text("Users (${users.size})") })
+                Tab(selected = tabIndex == 3, onClick = { tabIndex = 3 }, text = { Text("Subs (${subscriptions.size})") })
+            }
+
+            when (tabIndex) {
+                0 -> {
+                    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+                        Button(
+                            onClick = { showCreateServer = true },
+                            modifier = Modifier.fillMaxWidth().testTag("admin_add_server_btn"),
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = PureWhite)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Publish New Server")
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(bottom = 24.dp)
+                        ) {
+                            items(servers, key = { it.id }) { srv ->
+                                Card(
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = CardDefaults.cardColors(containerColor = PureWhite),
+                                    border = BorderStroke(1.dp, SoftBorder)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(srv.name, fontWeight = FontWeight.Bold, color = TextDark)
+                                            Text(
+                                                "${srv.carrierGroup} • ${srv.protocol} • ${srv.host}:${srv.port} • ${srv.tier.uppercase()}",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = TextMuted
+                                            )
+                                        }
+                                        Switch(
+                                            checked = srv.enabled,
+                                            onCheckedChange = { adminViewModel.toggleServerEnabled(srv.id, it) }
+                                        )
+                                        IconButton(onClick = { editingServer = srv }) {
+                                            Icon(Icons.Default.Edit, contentDescription = "Edit server", tint = EmeraldPrimary)
+                                        }
+                                        IconButton(onClick = { adminViewModel.deleteServer(srv.id) }) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete server", tint = ErrorCrimson)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                1 -> {
+                    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+                        Button(
+                            onClick = { showCreateFolder = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = PureWhite)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Create Server Folder")
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(folders, key = { it.id }) { f ->
+                                Card(
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(containerColor = PureWhite),
+                                    border = BorderStroke(1.dp, SoftBorder)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(f.name, fontWeight = FontWeight.Bold, color = TextDark)
+                                            Text("Carrier tag: ${f.carrierTag} • Order ${f.sortOrder}", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+                                        }
+                                        Switch(
+                                            checked = f.enabled,
+                                            onCheckedChange = { adminViewModel.saveFolder(f.copy(enabled = it)) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                2 -> {
+                    val fmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()) }
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(users, key = { it.id }) { user ->
+                            Card(
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                                border = BorderStroke(1.dp, SoftBorder)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(user.displayName, fontWeight = FontWeight.Bold, color = TextDark)
+                                        Text(user.email, style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+                                        val exp = user.expiresAt?.toDate()?.let { fmt.format(it) } ?: "None"
+                                        Text(
+                                            "Tier: ${user.planTier.uppercase()} • Status: ${user.accountStatus.uppercase()} • Exp: $exp",
+                                            fontSize = 12.sp,
+                                            color = EmeraldPrimary
+                                        )
+                                    }
+                                    IconButton(onClick = { editingUser = user }) {
+                                        Icon(Icons.Default.Edit, contentDescription = "Manage user", tint = EmeraldPrimary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                3 -> {
+                    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+                        Button(
+                            onClick = { showCreateSub = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = PureWhite)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Publish Subscription Feed")
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(subscriptions, key = { it.id }) { sub ->
+                                Card(
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(containerColor = PureWhite),
+                                    border = BorderStroke(1.dp, SoftBorder)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(sub.name, fontWeight = FontWeight.Bold, color = TextDark)
+                                            Text(sub.url, style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+                                        }
+                                        IconButton(onClick = { adminViewModel.deletePublishedSubscription(sub.id) }) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = ErrorCrimson)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateServer || editingServer != null) {
+        AdminServerDialog(
+            existing = editingServer,
+            folders = folders,
+            onSave = { srv ->
+                adminViewModel.saveServer(srv)
+                showCreateServer = false
+                editingServer = null
+            },
+            onDismiss = {
+                showCreateServer = false
+                editingServer = null
+            }
+        )
+    }
+
+    if (showCreateFolder) {
+        var name by remember { mutableStateOf("") }
+        var tag by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreateFolder = false },
+            title = { Text("New Server Folder", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Folder Name") }, singleLine = true)
+                    OutlinedTextField(value = tag, onValueChange = { tag = it }, label = { Text("Carrier Tag (e.g. Metfone, Smart)") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (name.isNotBlank()) {
+                            adminViewModel.saveFolder(
+                                ServerFolder(
+                                    name = name.trim(),
+                                    carrierTag = tag.trim().ifEmpty { name.trim() },
+                                    sortOrder = (folders.size + 1).toLong(),
+                                    enabled = true
+                                )
+                            )
+                            showCreateFolder = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = PureWhite)
+                ) { Text("Create") }
+            },
+            dismissButton = { TextButton(onClick = { showCreateFolder = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showCreateSub) {
+        var subName by remember { mutableStateOf("") }
+        var subUrl by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreateSub = false },
+            title = { Text("Publish Subscription URL", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = subName, onValueChange = { subName = it }, label = { Text("Feed Name") }, singleLine = true)
+                    OutlinedTextField(value = subUrl, onValueChange = { subUrl = it }, label = { Text("HTTPS URL") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (subName.isNotBlank() && subUrl.trim().startsWith("http")) {
+                            adminViewModel.savePublishedSubscription(
+                                PublishedSubscription(
+                                    name = subName.trim(),
+                                    url = subUrl.trim(),
+                                    folderId = folders.firstOrNull()?.id ?: "other",
+                                    enabled = true,
+                                    autoUpdateHours = 24L
+                                )
+                            )
+                            showCreateSub = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = PureWhite)
+                ) { Text("Publish") }
+            },
+            dismissButton = { TextButton(onClick = { showCreateSub = false }) { Text("Cancel") } }
+        )
+    }
+
+    editingUser?.let { target ->
+        var tier by remember { mutableStateOf(target.planTier) }
+        var status by remember { mutableStateOf(target.accountStatus) }
+        var daysValid by remember { mutableStateOf("30") }
+        var setExpiry by remember { mutableStateOf(target.expiresAt != null) }
+        AlertDialog(
+            onDismissRequest = { editingUser = null },
+            title = { Text("Manage ${target.displayName}", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Access Tier", fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("free", "premium").forEach { t ->
+                            FilterChip(selected = tier == t, onClick = { tier = t }, label = { Text(t.uppercase()) })
+                        }
+                    }
+                    Text("Account Status", fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("active", "suspended").forEach { s ->
+                            FilterChip(selected = status == s, onClick = { status = s }, label = { Text(s.uppercase()) })
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Set Expiration Date")
+                        Switch(checked = setExpiry, onCheckedChange = { setExpiry = it })
+                    }
+                    if (setExpiry) {
+                        OutlinedTextField(
+                            value = daysValid,
+                            onValueChange = { daysValid = it.filter(Char::isDigit) },
+                            label = { Text("Valid Days from Today") },
+                            singleLine = true
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val expTs = if (setExpiry) {
+                            val days = (daysValid.toLongOrNull() ?: 30L).coerceIn(1L, 3650L)
+                            Timestamp(Date(System.currentTimeMillis() + days * 86_400_000L))
+                        } else null
+                        adminViewModel.updateUserAccess(target.userId, tier, status, expTs)
+                        editingUser = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = PureWhite)
+                ) { Text("Update") }
+            },
+            dismissButton = { TextButton(onClick = { editingUser = null }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+private fun AdminServerDialog(
+    existing: VpnServerConfig?,
+    folders: List<ServerFolder>,
+    onSave: (VpnServerConfig) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember { mutableStateOf(existing?.name ?: "") }
+    var host by remember { mutableStateOf(existing?.host ?: "") }
+    var port by remember { mutableStateOf((existing?.port ?: 443L).toString()) }
+    var uuid by remember { mutableStateOf(existing?.uuid ?: "") }
+    var countryCode by remember { mutableStateOf(existing?.countryCode ?: "SG") }
+    var protocol by remember { mutableStateOf(existing?.protocolEnum ?: VpnProtocol.VLESS) }
+    var transport by remember { mutableStateOf(existing?.transportEnum ?: VpnTransport.WS) }
+    var security by remember { mutableStateOf(existing?.securityEnum ?: VpnSecurity.TLS) }
+    var tier by remember { mutableStateOf(existing?.tier ?: "free") }
+    var selectedFolder by remember {
+        mutableStateOf(
+            folders.firstOrNull { it.id == existing?.folderId }
+                ?: folders.firstOrNull()
+                ?: ServerFolder(id = "metfone", name = "Metfone", carrierTag = "Metfone")
+        )
+    }
+    var wsPath by remember { mutableStateOf(existing?.wsPath ?: "/vless") }
+    var sni by remember { mutableStateOf(existing?.sni ?: "") }
+    var publicKey by remember { mutableStateOf(existing?.publicKey ?: "") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (existing == null) "Publish VPN Server" else "Edit VPN Server", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Server Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = host, onValueChange = { host = it }, label = { Text("Host / IP") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = port, onValueChange = { port = it.filter(Char::isDigit) }, label = { Text("Port") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = countryCode, onValueChange = { countryCode = it.uppercase().take(4) }, label = { Text("Country") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+                OutlinedTextField(value = uuid, onValueChange = { uuid = it }, label = { Text("UUID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                Text("Folder", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val options = if (folders.isNotEmpty()) folders else listOf(
+                        ServerFolder(id = "metfone", name = "Metfone", carrierTag = "Metfone"),
+                        ServerFolder(id = "cellcard", name = "Cellcard", carrierTag = "Cellcard"),
+                        ServerFolder(id = "other", name = "Other", carrierTag = "Other")
+                    )
+                    options.take(4).forEach { f ->
+                        FilterChip(selected = selectedFolder.id == f.id, onClick = { selectedFolder = f }, label = { Text(f.name) })
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VpnProtocol.entries.forEach { p ->
+                        FilterChip(selected = protocol == p, onClick = { protocol = p }, label = { Text(p.label) })
+                    }
+                    listOf("free", "premium").forEach { t ->
+                        FilterChip(selected = tier == t, onClick = { tier = t }, label = { Text(t.uppercase()) })
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VpnTransport.entries.forEach { tr ->
+                        FilterChip(selected = transport == tr, onClick = { transport = tr }, label = { Text(tr.label) })
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    VpnSecurity.entries.forEach { sc ->
+                        FilterChip(selected = security == sc, onClick = { security = sc }, label = { Text(sc.label) })
+                    }
+                }
+                if (transport == VpnTransport.WS) {
+                    OutlinedTextField(value = wsPath, onValueChange = { wsPath = it }, label = { Text("WebSocket Path") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+                if (security != VpnSecurity.NONE) {
+                    OutlinedTextField(value = sni, onValueChange = { sni = it }, label = { Text("SNI") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+                if (security == VpnSecurity.REALITY) {
+                    OutlinedTextField(value = publicKey, onValueChange = { publicKey = it }, label = { Text("Reality Public Key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+                if (errorMsg != null) {
+                    Text(errorMsg.orEmpty(), color = ErrorCrimson, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val err = ConfigurationParser.validateManualConfig(name, host, port, uuid, security, publicKey)
+                    if (err != null) {
+                        errorMsg = err
+                        return@Button
+                    }
+                    onSave(
+                        (existing ?: VpnServerConfig()).copy(
+                            id = existing?.id?.takeIf { it.isNotBlank() } ?: "srv_${UUID.randomUUID().toString().replace("-", "").take(12)}",
+                            name = name.trim(),
+                            folderId = selectedFolder.id,
+                            carrierGroup = selectedFolder.carrierTag.ifBlank { selectedFolder.name },
+                            countryCode = countryCode.ifBlank { "SG" },
+                            host = host.trim(),
+                            port = port.toLong(),
+                            protocol = protocol.name,
+                            transport = transport.name,
+                            security = security.name,
+                            uuid = uuid.trim(),
+                            wsPath = if (transport == VpnTransport.WS) wsPath.trim().ifEmpty { "/" } else null,
+                            sni = if (security != VpnSecurity.NONE) sni.trim().ifEmpty { null } else null,
+                            publicKey = if (security == VpnSecurity.REALITY) publicKey.trim().ifEmpty { null } else null,
+                            tier = tier,
+                            enabled = existing?.enabled ?: true
+                        )
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = PureWhite)
+            ) { Text("Publish") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
