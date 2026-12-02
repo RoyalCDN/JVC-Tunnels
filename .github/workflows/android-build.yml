@@ -65,7 +65,19 @@ jobs:
           fi
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --console=plain --stacktrace
+        run: |
+          if ! ./gradlew assembleDebug --console=plain > build.log 2>&1; then
+            echo "================ BUILD ERROR ================"
+            grep -A 35 "What went wrong:" build.log || tail -n 40 build.log
+            echo "============================================="
+            {
+              echo "### Build Error Details"
+              echo '```'
+              grep -A 35 "What went wrong:" build.log || tail -n 40 build.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
