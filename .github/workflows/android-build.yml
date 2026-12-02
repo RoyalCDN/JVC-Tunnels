@@ -54,7 +54,6 @@ jobs:
         shell: bash
         run: |
           cd "$PROJECT_DIR"
-
           if [ ! -d "app" ]; then
             echo "::error::app directory not found"
             find . -maxdepth 4 -type f
@@ -75,7 +74,6 @@ jobs:
             echo "::error::Failed to write google-services.json"
             exit 1
           fi
-          echo "google-services.json written to $PROJECT_DIR/app/"
 
       - name: Build Debug APK
         shell: bash
