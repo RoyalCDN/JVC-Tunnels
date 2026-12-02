@@ -2,12 +2,19 @@ package com.example.data
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialCustomException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnknownException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.example.model.UserProfile
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
@@ -15,6 +22,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
@@ -32,8 +40,16 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+
+tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 class AuthRepository(
     private val db: FirebaseFirestore,
@@ -45,6 +61,12 @@ class AuthRepository(
         )
     )
 
+    private val credentialMutex = Mutex()
+    @Volatile
+    private var interactiveRequested = false
+
+    fun currentUserOrNull(): FirebaseUser? = auth.currentUser
+
     fun authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
         val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
             trySend(firebaseAuth.currentUser)
@@ -54,10 +76,11 @@ class AuthRepository(
     }
 
     suspend fun attemptAutoSignIn(context: Context): Boolean {
-        if (auth.currentUser != null) return true
+        if (auth.currentUser != null || interactiveRequested) return auth.currentUser != null
         val clientId = runCatching { context.getString(R.string.default_web_client_id) }.getOrNull()
             ?: return false
-        val cm = CredentialManager.create(context)
+        val hostContext = context.findActivity() ?: context
+        val cm = CredentialManager.create(hostContext)
         val googleIdOption = GetGoogleIdOption.Builder()
             .setFilterByAuthorizedAccounts(true)
             .setServerClientId(clientId)
@@ -66,18 +89,25 @@ class AuthRepository(
         val request = GetCredentialRequest.Builder()
             .addCredentialOption(googleIdOption)
             .build()
-        return try {
-            val cred = cm.getCredential(context, request).credential
-            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
-                ensureUserProfileExists()
-                true
-            } else {
+        return credentialMutex.withLock {
+            if (auth.currentUser != null || interactiveRequested) {
+                return@withLock auth.currentUser != null
+            }
+            try {
+                val cred = cm.getCredential(hostContext, request).credential
+                if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                    val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                    auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                    ensureUserProfileExists()
+                    true
+                } else {
+                    false
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
                 false
             }
-        } catch (_: Exception) {
-            false
         }
     }
 
@@ -85,37 +115,146 @@ class AuthRepository(
         val clientId = try {
             activity.getString(R.string.default_web_client_id)
         } catch (_: Exception) {
-            return Result.failure(IllegalStateException("Google Sign-In configuration missing"))
+            return Result.failure(IllegalStateException("Google Sign-In configuration missing (default_web_client_id)"))
         }
-        val cm = CredentialManager.create(activity)
-        val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-        val request = GetCredentialRequest.Builder()
-            .addCredentialOption(signInOption)
-            .build()
+        interactiveRequested = true
         return try {
-            val cred = cm.getCredential(activity, request).credential
-            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                val result = auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
-                val user = result.user ?: return Result.failure(IllegalStateException("Authentication returned no user"))
-                ensureUserProfileExists()
-                Result.success(user)
-            } else {
-                Result.failure(IllegalStateException("Unexpected credential type"))
+            credentialMutex.withLock {
+                val cm = CredentialManager.create(activity)
+                val primaryOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+                val primaryRequest = GetCredentialRequest.Builder()
+                    .addCredentialOption(primaryOption)
+                    .build()
+
+                try {
+                    completeGoogleCredentialSignIn(cm, activity, primaryRequest)
+                } catch (primaryErr: CancellationException) {
+                    throw primaryErr
+                } catch (primaryErr: Exception) {
+                    if (shouldFallbackToGoogleIdOption(primaryErr)) {
+                        Log.w(
+                            "Auth",
+                            "Primary Sign-In with Google failed (${primaryErr::class.java.simpleName}: ${primaryErr.message}); trying Google ID account chooser",
+                            primaryErr
+                        )
+                        val fallbackOption = GetGoogleIdOption.Builder()
+                            .setFilterByAuthorizedAccounts(false)
+                            .setServerClientId(clientId)
+                            .setAutoSelectEnabled(false)
+                            .build()
+                        val fallbackRequest = GetCredentialRequest.Builder()
+                            .addCredentialOption(fallbackOption)
+                            .build()
+                        try {
+                            completeGoogleCredentialSignIn(cm, activity, fallbackRequest)
+                        } catch (fallbackErr: CancellationException) {
+                            throw fallbackErr
+                        } catch (fallbackErr: GetCredentialCancellationException) {
+                            Log.w("Auth", "Google Sign-In fallback cancelled/dismissed: ${fallbackErr.message}", fallbackErr)
+                            Result.failure(if (primaryErr !is GetCredentialCancellationException) primaryErr else fallbackErr)
+                        } catch (fallbackErr: Exception) {
+                            Log.e("Auth", "Google Sign-In fallback failed", fallbackErr)
+                            Result.failure(fallbackErr)
+                        }
+                    } else if (primaryErr is GetCredentialCancellationException) {
+                        Log.w("Auth", "Google Sign-In cancelled or dismissed: ${primaryErr.message}", primaryErr)
+                        Result.failure(primaryErr)
+                    } else {
+                        Log.e("Auth", "Google Sign-In failed", primaryErr)
+                        Result.failure(primaryErr)
+                    }
+                }
             }
-        } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In cancelled or dismissed: ${e.message}", e)
-            Result.failure(e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e("Auth", "Google Sign-In failed", e)
-            Result.failure(e)
+        } finally {
+            interactiveRequested = false
+        }
+    }
+
+    private suspend fun completeGoogleCredentialSignIn(
+        cm: CredentialManager,
+        activity: Activity,
+        request: GetCredentialRequest
+    ): Result<FirebaseUser> {
+        val cred = cm.getCredential(activity, request).credential
+        return if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+            val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+            val result = auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+            val user = result.user ?: return Result.failure(IllegalStateException("Authentication returned no user"))
+            ensureUserProfileExists()
+            Result.success(user)
+        } else {
+            Result.failure(IllegalStateException("Unexpected credential type: ${cred.type}"))
+        }
+    }
+
+    private fun shouldFallbackToGoogleIdOption(error: Throwable): Boolean {
+        if (error is NoCredentialException ||
+            error is GetCredentialUnsupportedException ||
+            error is GetCredentialProviderConfigurationException ||
+            error is GetCredentialUnknownException ||
+            error is GetCredentialCustomException
+        ) {
+            return true
+        }
+        if (error is GetCredentialCancellationException) {
+            val msg = error.message.orEmpty()
+            return msg.contains("28444") ||
+                msg.contains("Developer console", ignoreCase = true) ||
+                msg.contains("Cannot find", ignoreCase = true) ||
+                msg.contains("16:")
+        }
+        return false
+    }
+
+    fun formatAuthError(error: Throwable, language: String): String {
+        val msg = error.message.orEmpty()
+        val isKm = language == "km"
+        val isConfigMismatch = msg.contains("28444") ||
+            msg.contains("10:") ||
+            msg.contains("Developer console", ignoreCase = true) ||
+            error is GetCredentialProviderConfigurationException
+
+        return when {
+            isConfigMismatch -> if (isKm) {
+                "ការចូលគណនីបរាជ័យដោយសារការកំណត់ Google Sign-In / SHA-1 មិនត្រូវគ្នា។ សូមប្រើ APK ផ្លូវការ ឬពិនិត្យ Google Play Services។ (${error::class.java.simpleName}: $msg)"
+            } else {
+                "Google Sign-In configuration/SHA-1 mismatch. Please install the official AI Studio APK or verify Google Play Services. (${error::class.java.simpleName}: $msg)"
+            }
+            error is NoCredentialException -> if (isKm) {
+                "រកមិនឃើញគណនី Google លើទូរស័ព្ទនេះទេ។ សូមបន្ថែមគណនី Google ក្នុង Settings > Accounts រួចសាកល្បងម្តងទៀត។"
+            } else {
+                "No Google account found on this device. Add a Google account in device Settings and try again."
+            }
+            error is GetCredentialUnsupportedException -> if (isKm) {
+                "ទូរស័ព្ទ ឬ Google Play Services មិនទាន់គាំទ្រ Credential Manager ទេ។ សូមអាប់ដេត Google Play Services។"
+            } else {
+                "Credential Manager is unsupported or outdated on this device. Please update Google Play Services."
+            }
+            error is FirebaseNetworkException -> if (isKm) {
+                "មិនមានការតភ្ជាប់អ៊ីនធឺណិតទេ។ សូមពិនិត្យបណ្តាញរបស់អ្នក រួចសាកល្បងម្តងទៀត។"
+            } else {
+                "Network error while contacting Google/Firebase. Check your internet connection and retry."
+            }
+            error is GetCredentialCancellationException -> if (isKm) {
+                "ការចូលជាមួយ Google ត្រូវបានបោះបង់ ឬរារាំង (${msg.ifBlank { "cancelled" }})។ សូមប្រាកដថាមានគណនី Google លើទូរស័ព្ទ រួចសាកល្បងម្តងទៀត។"
+            } else {
+                "Google Sign-In was cancelled or blocked (${msg.ifBlank { "cancelled" }}). Ensure a Google account is active on this device and retry."
+            }
+            error is GetCredentialException -> if (isKm) {
+                "ចូលគណនី Google មិនបានសម្រេច (${error.type}): ${msg.ifBlank { "Unknown error" }}"
+            } else {
+                "Google Sign-In failed (${error.type}): ${msg.ifBlank { "Unknown error" }}"
+            }
+            else -> if (isKm) {
+                "ចូលគណនីមិនបានសម្រេច៖ ${error.localizedMessage ?: error::class.java.simpleName}"
+            } else {
+                error.localizedMessage ?: "Sign in failed (${error::class.java.simpleName}). Please retry."
+            }
         }
     }
 
     suspend fun signOut(context: Context) {
-        val cm = CredentialManager.create(context)
+        val cm = CredentialManager.create(context.findActivity() ?: context)
         withContext(NonCancellable) {
             try {
                 cm.clearCredentialState(ClearCredentialStateRequest())

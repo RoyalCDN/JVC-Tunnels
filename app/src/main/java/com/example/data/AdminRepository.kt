@@ -25,59 +25,92 @@ import java.util.UUID
 
 class AdminRepository(
     private val db: FirebaseFirestore,
+    private val dbHelper: DatabaseHelper,
     private val auth: FirebaseAuth = Firebase.auth
 ) {
     constructor(context: Context) : this(
         db = FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        ),
+        dbHelper = DatabaseHelper.getInstance(context.applicationContext)
     )
 
-    private fun requireAdminSession() {
-        check(auth.currentUser != null) { "Admin must be signed in" }
+    fun isCloudAdminActive(): Boolean {
+        val user = auth.currentUser ?: return false
+        return user.isEmailVerified && user.email.equals(AuthRepository.BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)
+    }
+
+    private suspend fun isCloudAdminOrDocAdmin(): Boolean {
+        val user = auth.currentUser ?: return false
+        if (isCloudAdminActive()) return true
+        return runCatching {
+            db.collection("admins").document(user.uid).get().await().exists()
+        }.getOrDefault(false)
     }
 
     fun observeAllFolders(): Flow<List<ServerFolder>> = flow {
-        requireAdminSession()
-        val uid = auth.currentUser?.uid
-        val path = "server_folders"
-        emitAll(
-            db.collection(path)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(ServerFolder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedBy { it.sortOrder }
-                }
-                .catch { error ->
-                    val root = unwrapFirestoreError(error)
-                    if (auth.currentUser?.uid == uid) handleFirestoreError(root, OperationType.LIST, path)
-                    throw error
-                }
-        )
+        ensureDefaultFoldersExist()
+        if (isCloudAdminActive()) {
+            val uid = auth.currentUser?.uid
+            val path = "server_folders"
+            emitAll(
+                db.collection(path)
+                    .snapshots()
+                    .map { snap ->
+                        val items = snap.toObjects(ServerFolder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            .sortedBy { it.sortOrder }
+                        runCatching { dbHelper.localFolderDao().upsertAll(items.map { it.toEntity() }) }
+                        items
+                    }
+                    .catch { error ->
+                        val root = unwrapFirestoreError(error)
+                        if (auth.currentUser?.uid == uid) handleFirestoreError(root, OperationType.LIST, path)
+                        throw error
+                    }
+            )
+        } else {
+            emitAll(
+                dbHelper.localFolderDao().observeAllFolders()
+                    .map { list -> list.map { it.toDomain() } }
+            )
+        }
     }
 
     fun observeAllServers(): Flow<List<VpnServerConfig>> = flow {
-        requireAdminSession()
-        val uid = auth.currentUser?.uid
-        val path = "servers"
-        emitAll(
-            db.collection(path)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(VpnServerConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .map { it.copy(sourceType = "PUBLISHED") }
-                        .sortedBy { it.sortOrder }
-                }
-                .catch { error ->
-                    val root = unwrapFirestoreError(error)
-                    if (auth.currentUser?.uid == uid) handleFirestoreError(root, OperationType.LIST, path)
-                    throw error
-                }
-        )
+        if (isCloudAdminActive()) {
+            val uid = auth.currentUser?.uid
+            val path = "servers"
+            emitAll(
+                db.collection(path)
+                    .snapshots()
+                    .map { snap ->
+                        val items = snap.toObjects(VpnServerConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            .map { it.copy(sourceType = "PUBLISHED") }
+                            .sortedBy { it.sortOrder }
+                        runCatching {
+                            dbHelper.cachedServerDao().upsertAll(items.map { it.toCachedEntity(ServerRepository.SYSTEM_OWNER_ID) })
+                        }
+                        items
+                    }
+                    .catch { error ->
+                        val root = unwrapFirestoreError(error)
+                        if (auth.currentUser?.uid == uid) handleFirestoreError(root, OperationType.LIST, path)
+                        throw error
+                    }
+            )
+        } else {
+            emitAll(
+                dbHelper.cachedServerDao().observeAllSystemServers()
+                    .map { list -> list.map { it.toDomain() } }
+            )
+        }
     }
 
     fun observeAllUsers(): Flow<List<UserProfile>> = flow {
-        requireAdminSession()
+        if (!isCloudAdminActive()) {
+            emit(emptyList())
+            return@flow
+        }
         val uid = auth.currentUser?.uid
         val path = "users"
         emitAll(
@@ -95,7 +128,10 @@ class AdminRepository(
     }
 
     fun observeAllSubscriptions(): Flow<List<PublishedSubscription>> = flow {
-        requireAdminSession()
+        if (!isCloudAdminActive()) {
+            emit(emptyList())
+            return@flow
+        }
         val uid = auth.currentUser?.uid
         val path = "subscriptions"
         emitAll(
@@ -116,9 +152,15 @@ class AdminRepository(
         val docId = folder.id.takeIf { it.isNotBlank() && it.matches(ID_REGEX) }
             ?: folder.carrierTag.lowercase().replace(Regex("[^a-z0-9_\\-]"), "_").take(40)
                 .ifEmpty { "fld_${UUID.randomUUID().toString().replace("-", "").take(10)}" }
+        val normalized = folder.copy(id = docId)
+        dbHelper.localFolderDao().upsertAll(listOf(normalized.toEntity()))
+
+        if (!isCloudAdminOrDocAdmin()) {
+            return Result.success(docId)
+        }
+
         val path = "server_folders/$docId"
         return try {
-            requireAdminSession()
             val ref = db.collection("server_folders").document(docId)
             val exists = ref.get().await().exists()
             if (!exists) {
@@ -154,23 +196,27 @@ class AdminRepository(
 
     suspend fun ensureDefaultFoldersExist(): Result<Unit> {
         return try {
-            requireAdminSession()
             val defaults = listOf(
                 ServerFolder(id = "metfone", name = "Metfone", carrierTag = "Metfone", sortOrder = 1L, enabled = true),
                 ServerFolder(id = "cellcard", name = "Cellcard", carrierTag = "Cellcard", sortOrder = 2L, enabled = true),
                 ServerFolder(id = "other", name = "Other", carrierTag = "Other", sortOrder = 3L, enabled = true)
             )
-            defaults.forEach { folder ->
-                val ref = db.collection("server_folders").document(folder.id)
-                if (!ref.get().await().exists()) {
-                    saveFolder(folder)
+            if (dbHelper.localFolderDao().countFolders() == 0) {
+                dbHelper.localFolderDao().upsertAll(defaults.map { it.toEntity() })
+            }
+            if (isCloudAdminOrDocAdmin()) {
+                defaults.forEach { folder ->
+                    val ref = db.collection("server_folders").document(folder.id)
+                    if (!ref.get().await().exists()) {
+                        saveFolder(folder)
+                    }
                 }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, "server_folders")
+            if (isCloudAdminActive()) handleFirestoreError(e, OperationType.WRITE, "server_folders")
             Result.failure(e)
         }
     }
@@ -178,10 +224,22 @@ class AdminRepository(
     suspend fun saveServer(server: VpnServerConfig): Result<Unit> {
         val docId = server.id.takeIf { it.isNotBlank() && it.matches(ID_REGEX) }
             ?: "srv_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+        val folderId = server.folderId.ifBlank { "other" }.take(128)
+        val systemServer = server.copy(
+            id = docId,
+            userId = ServerRepository.SYSTEM_OWNER_ID,
+            folderId = folderId,
+            sourceType = "PUBLISHED"
+        )
+
+        dbHelper.cachedServerDao().upsertAll(listOf(systemServer.toCachedEntity(ServerRepository.SYSTEM_OWNER_ID)))
+
+        if (!isCloudAdminOrDocAdmin()) {
+            return Result.success(Unit)
+        }
+
         val path = "servers/$docId"
         return try {
-            requireAdminSession()
-            val folderId = server.folderId.ifBlank { "other" }.take(128)
             val folderRef = db.collection("server_folders").document(folderId)
             if (!folderRef.get().await().exists()) {
                 saveFolder(
@@ -256,10 +314,37 @@ class AdminRepository(
         }
     }
 
+    suspend fun importSystemServers(
+        servers: List<VpnServerConfig>,
+        folderId: String,
+        carrierGroup: String,
+        tier: String
+    ): Result<Int> {
+        var count = 0
+        for ((index, cfg) in servers.withIndex()) {
+            val res = saveServer(
+                cfg.copy(
+                    id = "srv_${UUID.randomUUID().toString().replace("-", "").take(12)}",
+                    folderId = folderId,
+                    carrierGroup = carrierGroup,
+                    tier = tier,
+                    enabled = true,
+                    sortOrder = (index + 1).toLong(),
+                    sourceType = "PUBLISHED"
+                )
+            )
+            if (res.isSuccess) count++
+        }
+        return if (count > 0) Result.success(count)
+        else Result.failure(IllegalStateException("Failed to import system servers"))
+    }
+
     suspend fun toggleServerEnabled(serverId: String, enabled: Boolean): Result<Unit> {
+        dbHelper.cachedServerDao().setEnabled(serverId, enabled)
+        if (!isCloudAdminOrDocAdmin()) return Result.success(Unit)
+
         val path = "servers/$serverId"
         return try {
-            requireAdminSession()
             db.collection("servers").document(serverId)
                 .update(mapOf("enabled" to enabled, "updatedAt" to FieldValue.serverTimestamp()))
                 .await()
@@ -273,9 +358,11 @@ class AdminRepository(
     }
 
     suspend fun deleteServer(serverId: String): Result<Unit> {
+        dbHelper.cachedServerDao().deleteById(serverId)
+        if (!isCloudAdminOrDocAdmin()) return Result.success(Unit)
+
         val path = "servers/$serverId"
         return try {
-            requireAdminSession()
             db.collection("servers").document(serverId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -289,9 +376,11 @@ class AdminRepository(
     suspend fun savePublishedSubscription(sub: PublishedSubscription): Result<Unit> {
         val docId = sub.id.takeIf { it.isNotBlank() && it.matches(ID_REGEX) }
             ?: "psub_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+        if (!isCloudAdminOrDocAdmin()) {
+            return Result.failure(IllegalStateException("Sign in with Cloud Admin Google account to publish cloud subscription feeds, or use Import System Servers."))
+        }
         val path = "subscriptions/$docId"
         return try {
-            requireAdminSession()
             val ref = db.collection("subscriptions").document(docId)
             val exists = ref.get().await().exists()
             if (!exists) {
@@ -330,9 +419,9 @@ class AdminRepository(
     }
 
     suspend fun deletePublishedSubscription(subId: String): Result<Unit> {
+        if (!isCloudAdminOrDocAdmin()) return Result.success(Unit)
         val path = "subscriptions/$subId"
         return try {
-            requireAdminSession()
             db.collection("subscriptions").document(subId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -349,9 +438,11 @@ class AdminRepository(
         accountStatus: String,
         expiresAt: Timestamp?
     ): Result<Unit> {
+        if (!isCloudAdminOrDocAdmin()) {
+            return Result.failure(IllegalStateException("Cloud Admin Google account required to modify cloud user profiles."))
+        }
         val path = "users/$targetUserId"
         return try {
-            requireAdminSession()
             val payload = mutableMapOf<String, Any>(
                 "planTier" to if (planTier == "premium") "premium" else "free",
                 "accountStatus" to if (accountStatus == "suspended") "suspended" else "active",

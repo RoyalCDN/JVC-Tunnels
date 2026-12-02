@@ -5,6 +5,7 @@ data class AppStrings(
     val khmerSubtitle: String,
     val supportedProtocols: String,
     val signInGoogle: String,
+    val enterWithoutGoogle: String,
     val contactAdminTelegram: String,
     val welcomeRegisterNote: String,
     val navDashboard: String,
@@ -45,6 +46,8 @@ data class AppStrings(
     val dnsServers: String,
     val languageLabel: String,
     val adminPanel: String,
+    val adminPanelSubUnlocked: String,
+    val adminPanelSubLocked: String,
     val helpAndInfo: String,
     val logout: String
 )
@@ -55,9 +58,10 @@ fun stringsFor(lang: String): AppStrings {
             appTitle = "JVC Tunnel",
             khmerSubtitle = "ការពារឯកជនភាព និងបង្កើនល្បឿនអ៊ីនធឺណិតរបស់អ្នក",
             supportedProtocols = "គាំទ្រពិធីការ",
-            signInGoogle = "ចូលប្រើប្រាស់ / ចុះឈ្មោះជាមួយ Google",
+            signInGoogle = "ចូល / ចុះឈ្មោះជាមួយ Google (ជម្រើសបន្ថែម)",
+            enterWithoutGoogle = "ចូលប្រើប្រាស់ដោយមិនប្រើគណនី Google",
             contactAdminTelegram = "ទាក់ទងអ្នកគ្រប់គ្រងតាម Telegram",
-            welcomeRegisterNote = "ចូលដោយសុវត្ថិភាពដើម្បីសមកាលកម្មម៉ាស៊ីនមេ និងប្រវត្តិការតភ្ជាប់",
+            welcomeRegisterNote = "ប្រើប្រាស់ VPN ភ្លាមៗដោយមិនបាច់គណនី Google ឬចូលដោយ Google ដើម្បីរក្សាទុកលើ Cloud",
             navDashboard = "ទំព័រដើម",
             navServers = "ម៉ាស៊ីនមេ",
             navLogs = "កំណត់ត្រា",
@@ -96,6 +100,8 @@ fun stringsFor(lang: String): AppStrings {
             dnsServers = "ម៉ាស៊ីនមេ DNS",
             languageLabel = "ភាសា (Language)",
             adminPanel = "ផ្ទាំងគ្រប់គ្រង Admin Panel",
+            adminPanelSubUnlocked = "បានផ្ទៀងផ្ទាត់ • គ្រប់គ្រង និងនាំចូល Server",
+            adminPanelSubLocked = "ត្រូវការ Gmail និងពាក្យសម្ងាត់ដើម្បីគ្រប់គ្រង Server",
             helpAndInfo = "ជំនួយ និងព័ត៌មាន",
             logout = "ចាកចេញ"
         )
@@ -104,9 +110,10 @@ fun stringsFor(lang: String): AppStrings {
             appTitle = "JVC Tunnel",
             khmerSubtitle = "ការពារឯកជនភាព និងបង្កើនល្បឿនអ៊ីនធឺណិតរបស់អ្នក",
             supportedProtocols = "Supported Protocols",
-            signInGoogle = "Continue / Register with Google",
+            signInGoogle = "Sign in with Google (Optional Sync)",
+            enterWithoutGoogle = "Enter Without Google Account",
             contactAdminTelegram = "Contact Admin via Telegram",
-            welcomeRegisterNote = "Sign in securely to sync servers, subscriptions, and session telemetry",
+            welcomeRegisterNote = "Start using VPN immediately without Google, or sign in for cloud sync",
             navDashboard = "Dashboard",
             navServers = "Servers",
             navLogs = "Logs",
@@ -145,8 +152,10 @@ fun stringsFor(lang: String): AppStrings {
             dnsServers = "Custom DNS",
             languageLabel = "Language / ភាសា",
             adminPanel = "Admin Panel",
+            adminPanelSubUnlocked = "Verified Admin • Manage, import & delete system servers",
+            adminPanelSubLocked = "Requires Admin Gmail & password to manage system servers",
             helpAndInfo = "Help & Information",
-            logout = "Sign Out"
+            logout = "Exit / Sign Out"
         )
     }
 }

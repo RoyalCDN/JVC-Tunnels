@@ -1,8 +1,10 @@
 package com.example.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,8 +23,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -32,7 +37,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
@@ -50,6 +57,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -62,8 +70,10 @@ import com.example.model.VpnProtocol
 import com.example.model.VpnSecurity
 import com.example.model.VpnServerConfig
 import com.example.model.VpnTransport
+import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.ErrorCrimson
+import com.example.ui.theme.KhmerFontFamily
 import com.example.ui.theme.MintSurface
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SoftBorder
@@ -80,19 +90,24 @@ import java.util.UUID
 @Composable
 fun AdminPanelScreen(
     adminViewModel: AdminViewModel,
+    language: String = "en",
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
 
+    val context = LocalContext.current
+    val isKm = language == "km"
     val folders by adminViewModel.folders.collectAsStateWithLifecycle()
     val servers by adminViewModel.servers.collectAsStateWithLifecycle()
     val users by adminViewModel.users.collectAsStateWithLifecycle()
     val subscriptions by adminViewModel.subscriptions.collectAsStateWithLifecycle()
     val statusMsg by adminViewModel.statusMessage.collectAsStateWithLifecycle()
+    val isBusy by adminViewModel.isBusy.collectAsStateWithLifecycle()
 
     var tabIndex by remember { mutableIntStateOf(0) }
     var editingServer by remember { mutableStateOf<VpnServerConfig?>(null) }
     var showCreateServer by remember { mutableStateOf(false) }
+    var showImportSystemServers by remember { mutableStateOf(false) }
     var showCreateFolder by remember { mutableStateOf(false) }
     var showCreateSub by remember { mutableStateOf(false) }
     var editingUser by remember { mutableStateOf<UserProfile?>(null) }
@@ -100,7 +115,13 @@ fun AdminPanelScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("JVC Admin Panel", fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        if (isKm) "ផ្ទាំងគ្រប់គ្រង Admin Panel" else "JVC Admin Panel",
+                        fontFamily = if (isKm) KhmerFontFamily else null,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("admin_back_btn")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -116,6 +137,13 @@ fun AdminPanelScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            if (isBusy) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = EmeraldPrimary
+                )
+            }
+
             if (statusMsg != null) {
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
@@ -143,16 +171,65 @@ fun AdminPanelScreen(
             when (tabIndex) {
                 0 -> {
                     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-                        Button(
-                            onClick = { showCreateServer = true },
-                            modifier = Modifier.fillMaxWidth().testTag("admin_add_server_btn"),
-                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = PureWhite)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Publish New Server")
+                            Button(
+                                onClick = { showCreateServer = true },
+                                modifier = Modifier.weight(1f).testTag("admin_add_server_btn"),
+                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = PureWhite)
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    if (isKm) "បន្ថែម Server" else "Add Server",
+                                    fontFamily = if (isKm) KhmerFontFamily else null,
+                                    fontSize = 13.sp
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { showImportSystemServers = true },
+                                modifier = Modifier.weight(1f).testTag("admin_import_servers_btn"),
+                                border = BorderStroke(1.dp, EmeraldPrimary),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = EmeraldDeep)
+                            ) {
+                                Icon(Icons.Default.UploadFile, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    if (isKm) "នាំចូល System" else "Import System",
+                                    fontFamily = if (isKm) KhmerFontFamily else null,
+                                    fontSize = 13.sp
+                                )
+                            }
                         }
-                        Spacer(Modifier.height(10.dp))
+
+                        if (servers.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        val exported = servers.joinToString("\n") { ConfigurationParser.buildShareUri(it) }
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("JVC System Servers", exported))
+                                        adminViewModel.notifyStatus(
+                                            if (isKm) "បានចម្លង System Server ចំនួន ${servers.size}"
+                                            else "Copied ${servers.size} system server URI(s) to clipboard"
+                                        )
+                                    }
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (isKm) "ចម្លង System Server ទាំងអស់" else "Copy All System Servers")
+                                }
+                            }
+                        } else {
+                            Spacer(Modifier.height(10.dp))
+                        }
+
                         LazyColumn(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             contentPadding = PaddingValues(bottom = 24.dp)
@@ -182,7 +259,10 @@ fun AdminPanelScreen(
                                         IconButton(onClick = { editingServer = srv }) {
                                             Icon(Icons.Default.Edit, contentDescription = "Edit server", tint = EmeraldPrimary)
                                         }
-                                        IconButton(onClick = { adminViewModel.deleteServer(srv.id) }) {
+                                        IconButton(
+                                            onClick = { adminViewModel.deleteServer(srv.id) },
+                                            modifier = Modifier.testTag("admin_delete_server_${srv.id}")
+                                        ) {
                                             Icon(Icons.Default.Delete, contentDescription = "Delete server", tint = ErrorCrimson)
                                         }
                                     }
@@ -315,6 +395,22 @@ fun AdminPanelScreen(
                 showCreateServer = false
                 editingServer = null
             }
+        )
+    }
+
+    if (showImportSystemServers) {
+        AdminImportSystemServersDialog(
+            folders = folders,
+            isKm = isKm,
+            onImportText = { raw, folderId, carrier, tier ->
+                adminViewModel.importSystemServersFromText(raw, folderId, carrier, tier)
+                showImportSystemServers = false
+            },
+            onImportSubUrl = { url, folderId, carrier, tier ->
+                adminViewModel.importSystemSubscriptionUrl(url, folderId, carrier, tier)
+                showImportSystemServers = false
+            },
+            onDismiss = { showImportSystemServers = false }
         )
     }
 
@@ -568,3 +664,143 @@ private fun AdminServerDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
+
+@Composable
+private fun AdminImportSystemServersDialog(
+    folders: List<ServerFolder>,
+    isKm: Boolean,
+    onImportText: (raw: String, folderId: String, carrier: String, tier: String) -> Unit,
+    onImportSubUrl: (url: String, folderId: String, carrier: String, tier: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var mode by remember { mutableIntStateOf(0) } // 0 = VLESS/VMess Text, 1 = Subscription URL
+    var rawText by remember { mutableStateOf("") }
+    var subUrl by remember { mutableStateOf("") }
+    var tier by remember { mutableStateOf("free") }
+    val folderOptions = remember(folders) {
+        if (folders.isNotEmpty()) folders else listOf(
+            ServerFolder(id = "metfone", name = "Metfone", carrierTag = "Metfone"),
+            ServerFolder(id = "cellcard", name = "Cellcard", carrierTag = "Cellcard"),
+            ServerFolder(id = "other", name = "Other", carrierTag = "Other")
+        )
+    }
+    var selectedFolder by remember { mutableStateOf(folderOptions.first()) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                if (isKm) "នាំចូល System Server ទៅអ្នកប្រើប្រាស់" else "Import System Servers for Users",
+                fontFamily = if (isKm) KhmerFontFamily else null,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = mode == 0,
+                        onClick = { mode = 0; errorMsg = null },
+                        label = { Text("VLESS / VMess Links") }
+                    )
+                    FilterChip(
+                        selected = mode == 1,
+                        onClick = { mode = 1; errorMsg = null },
+                        label = { Text("Sub URL") }
+                    )
+                }
+
+                if (mode == 0) {
+                    OutlinedTextField(
+                        value = rawText,
+                        onValueChange = { rawText = it; errorMsg = null },
+                        label = { Text(if (isKm) "បិទភ្ជាប់ vless://, vmess:// ឬ Base64" else "Paste vless://, vmess://, or Base64") },
+                        minLines = 4,
+                        maxLines = 8,
+                        modifier = Modifier.fillMaxWidth().testTag("admin_import_text_input")
+                    )
+                    TextButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val clip = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                            if (clip.isNotBlank()) rawText = clip
+                        }
+                    ) {
+                        Icon(Icons.Default.ContentPaste, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isKm) "បិទភ្ជាប់ពី Clipboard" else "Paste from Clipboard")
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = subUrl,
+                        onValueChange = { subUrl = it; errorMsg = null },
+                        label = { Text("Subscription HTTPS URL") },
+                        placeholder = { Text("https://example.com/sub") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("admin_import_sub_url_input")
+                    )
+                }
+
+                Text(if (isKm) "ថតគោលដៅ (Folder)" else "Target Folder", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    folderOptions.take(4).forEach { f ->
+                        FilterChip(
+                            selected = selectedFolder.id == f.id,
+                            onClick = { selectedFolder = f },
+                            label = { Text(f.name) }
+                        )
+                    }
+                }
+
+                Text(if (isKm) "កម្រិតប្រើប្រាស់ (Tier)" else "Access Tier", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("free", "premium").forEach { t ->
+                        FilterChip(
+                            selected = tier == t,
+                            onClick = { tier = t },
+                            label = { Text(t.uppercase()) }
+                        )
+                    }
+                }
+
+                if (errorMsg != null) {
+                    Text(errorMsg.orEmpty(), color = ErrorCrimson, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val carrier = selectedFolder.carrierTag.ifBlank { selectedFolder.name }
+                    if (mode == 0) {
+                        if (rawText.isBlank()) {
+                            errorMsg = if (isKm) "សូមបញ្ចូល Link Server" else "Please paste VLESS/VMess links or Base64"
+                        } else {
+                            onImportText(rawText, selectedFolder.id, carrier, tier)
+                        }
+                    } else {
+                        val trimmedUrl = subUrl.trim()
+                        if (!trimmedUrl.startsWith("http://") && !trimmedUrl.startsWith("https://")) {
+                            errorMsg = if (isKm) "សូមបញ្ចូល URL ត្រឹមត្រូវ" else "Please enter a valid http/https subscription URL"
+                        } else {
+                            onImportSubUrl(trimmedUrl, selectedFolder.id, carrier, tier)
+                        }
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = PureWhite),
+                modifier = Modifier.testTag("admin_import_confirm_btn")
+            ) {
+                Text(if (isKm) "នាំចូលទៅអ្នកប្រើប្រាស់" else "Import for Users")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(if (isKm) "បោះបង់" else "Cancel") }
+        }
+    )
+}
+

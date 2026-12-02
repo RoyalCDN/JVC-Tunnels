@@ -1,6 +1,5 @@
 package com.example.ui
 
-import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
@@ -60,9 +59,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
 import com.example.data.AuthRepository
+import com.example.data.findActivity
 import com.example.ui.theme.EmeraldBright
 import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.EmeraldPrimary
@@ -84,10 +83,11 @@ fun WelcomeScreen(
     authRepository: AuthRepository,
     language: String,
     onLanguageChange: (String) -> Unit,
+    onEnterWithoutGoogle: () -> Unit,
     onAuthSuccess: () -> Unit
 ) {
     val context = LocalContext.current
-    val activity = context as? Activity
+    val activity = remember(context) { context.findActivity() }
     val scope = rememberCoroutineScope()
     val strings = remember(language) { stringsFor(language) }
 
@@ -290,36 +290,22 @@ fun WelcomeScreen(
                     Text(
                         text = errorMessage.orEmpty(),
                         color = ErrorCrimson,
+                        fontFamily = if (language == "km") KhmerFontFamily else null,
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(14.dp)
                     )
                 }
             }
 
-            // Google Sign-In / Register Button
+            // Primary Button: Enter Without Google Account (Direct Access)
             Button(
-                onClick = {
-                    if (activity == null) return@Button
-                    isSigningIn = true
-                    errorMessage = null
-                    scope.launch {
-                        val res = authRepository.signInWithGoogleInteractive(activity)
-                        isSigningIn = false
-                        res.onSuccess {
-                            onAuthSuccess()
-                        }.onFailure { err ->
-                            if (err !is GetCredentialCancellationException) {
-                                errorMessage = err.localizedMessage ?: "Sign in failed. Please retry."
-                            }
-                        }
-                    }
-                },
+                onClick = onEnterWithoutGoogle,
                 enabled = !isSigningIn,
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 520.dp)
                     .height(56.dp)
-                    .testTag("login_button"),
+                    .testTag("guest_enter_button"),
                 shape = RoundedCornerShape(18.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = EmeraldPrimary,
@@ -327,28 +313,79 @@ fun WelcomeScreen(
                 ),
                 elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp)
             ) {
+                Icon(
+                    imageVector = Icons.Default.VerifiedUser,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = strings.enterWithoutGoogle,
+                    fontFamily = if (language == "km") KhmerFontFamily else null,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Optional Google Sign-In / Register Button
+            OutlinedButton(
+                onClick = {
+                    val hostActivity = activity ?: context.findActivity()
+                    if (hostActivity == null) {
+                        errorMessage = if (language == "km") {
+                            "មិនអាចចាប់ផ្ដើមផ្ទាំងចូលគណនី Google បានទេ (មិនមាន Activity)។"
+                        } else {
+                            "Unable to launch Google Sign-In (host Activity unavailable)."
+                        }
+                        return@OutlinedButton
+                    }
+                    isSigningIn = true
+                    errorMessage = null
+                    scope.launch {
+                        val res = authRepository.signInWithGoogleInteractive(hostActivity)
+                        isSigningIn = false
+                        res.onSuccess {
+                            onAuthSuccess()
+                        }.onFailure { err ->
+                            errorMessage = authRepository.formatAuthError(err, language)
+                        }
+                    }
+                },
+                enabled = !isSigningIn,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
+                    .height(52.dp)
+                    .testTag("login_button"),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.5.dp, EmeraldPrimary.copy(alpha = 0.55f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = EmeraldDeep)
+            ) {
                 if (isSigningIn) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(22.dp),
-                        color = PureWhite,
+                        color = EmeraldPrimary,
                         strokeWidth = 2.5.dp
                     )
                 } else {
                     Icon(
                         imageVector = Icons.Default.Lock,
                         contentDescription = null,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
                         text = strings.signInGoogle,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
+                        fontFamily = if (language == "km") KhmerFontFamily else null,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             // Contact Admin via Telegram
             OutlinedButton(

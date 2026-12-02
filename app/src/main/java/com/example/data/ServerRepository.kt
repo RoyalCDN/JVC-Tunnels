@@ -39,6 +39,45 @@ class ServerRepository(
     private fun requireUserId(): String =
         auth.currentUser?.uid ?: throw IllegalStateException("User must be signed in before accessing Firestore.")
 
+    private fun isCloudSessionFor(userId: String): Boolean =
+        userId != GUEST_USER_ID && auth.currentUser?.uid == userId
+
+    suspend fun ensureLocalDefaultFolders() {
+        if (dbHelper.localFolderDao().countFolders() == 0) {
+            dbHelper.localFolderDao().upsertAll(
+                listOf(
+                    LocalFolderEntity("metfone", "Metfone", "Metfone", 1L, true),
+                    LocalFolderEntity("cellcard", "Cellcard", "Cellcard", 2L, true),
+                    LocalFolderEntity("other", "Other", "Other", 3L, true)
+                )
+            )
+        }
+    }
+
+    fun observeLocalFolders(): Flow<List<ServerFolder>> = flow {
+        ensureLocalDefaultFolders()
+        emitAll(
+            dbHelper.localFolderDao().observeEnabledFolders()
+                .map { list -> list.map { it.toDomain() } }
+        )
+    }
+
+    fun observeLocalSystemServers(): Flow<List<VpnServerConfig>> =
+        dbHelper.cachedServerDao().observeEnabledSystemServers()
+            .map { list -> list.map { it.toDomain() } }
+
+    fun observeLocalGuestConfigs(userId: String): Flow<List<VpnServerConfig>> =
+        dbHelper.cachedServerDao().observeUserLocalConfigs(userId)
+            .map { list -> list.map { it.toDomain() } }
+
+    fun observeLocalSubscriptions(userId: String): Flow<List<UserSubscription>> =
+        dbHelper.localSubscriptionDao().observeUserSubscriptions(userId)
+            .map { list -> list.map { it.toDomain() } }
+
+    fun observeLocalHistory(userId: String): Flow<List<ConnectionSession>> =
+        dbHelper.localHistoryDao().observeHistory(userId)
+            .map { list -> list.map { it.toDomain() } }
+
     fun observePublishedFolders(): Flow<List<ServerFolder>> = flow {
         val uid = requireUserId()
         val path = "server_folders"
@@ -47,8 +86,10 @@ class ServerRepository(
                 .whereEqualTo("enabled", true)
                 .snapshots()
                 .map { snap ->
-                    snap.toObjects(ServerFolder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    val list = snap.toObjects(ServerFolder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedBy { it.sortOrder }
+                    runCatching { dbHelper.localFolderDao().upsertAll(list.map { it.toEntity() }) }
+                    list
                 }
                 .catch { error ->
                     val root = unwrapFirestoreError(error)
@@ -70,7 +111,7 @@ class ServerRepository(
                         .map { it.copy(sourceType = "PUBLISHED") }
                         .sortedBy { it.sortOrder }
                     runCatching {
-                        dbHelper.cachedServerDao().upsertAll(items.map { it.toCachedEntity(uid) })
+                        dbHelper.cachedServerDao().upsertAll(items.map { it.toCachedEntity(SYSTEM_OWNER_ID) })
                     }
                     items
                 }
@@ -162,6 +203,23 @@ class ServerRepository(
     suspend fun saveUserConfig(userId: String, config: VpnServerConfig): Result<Unit> {
         val docId = config.id.takeIf { it.isNotBlank() && it.matches(ID_REGEX) }
             ?: "cfg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+
+        if (!isCloudSessionFor(userId)) {
+            return try {
+                val safeConfig = config.copy(
+                    id = docId,
+                    userId = userId,
+                    sourceType = if (config.sourceType == "PUBLISHED") "MANUAL" else config.sourceType
+                )
+                dbHelper.cachedServerDao().upsertAll(listOf(safeConfig.toCachedEntity(userId)))
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
         val path = "users/$userId/local_configs/$docId"
         return try {
             val uid = requireUserId()
@@ -228,6 +286,17 @@ class ServerRepository(
     }
 
     suspend fun toggleUserConfigFavorite(userId: String, config: VpnServerConfig): Result<Unit> {
+        if (!isCloudSessionFor(userId)) {
+            return try {
+                dbHelper.cachedServerDao().setFavorite(config.id, !config.favorite)
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
         val path = "users/$userId/local_configs/${config.id}"
         return try {
             val uid = requireUserId()
@@ -240,6 +309,7 @@ class ServerRepository(
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
+            dbHelper.cachedServerDao().setFavorite(config.id, !config.favorite)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -250,6 +320,17 @@ class ServerRepository(
     }
 
     suspend fun deleteUserConfig(userId: String, configId: String): Result<Unit> {
+        if (!isCloudSessionFor(userId)) {
+            return try {
+                dbHelper.cachedServerDao().deleteById(configId)
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
         val path = "users/$userId/local_configs/$configId"
         return try {
             val uid = requireUserId()
@@ -270,15 +351,42 @@ class ServerRepository(
     suspend fun recordConnectionSession(userId: String, telemetry: VpnTelemetry): Result<Unit> {
         val server = telemetry.activeServer ?: return Result.success(Unit)
         val docId = "sess_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val statusStr = when (telemetry.state.name) {
+            "CONNECTED" -> "CONNECTED"
+            "ERROR" -> "ERROR"
+            else -> "DISCONNECTED"
+        }
+
+        if (!isCloudSessionFor(userId)) {
+            return try {
+                dbHelper.localHistoryDao().insert(
+                    LocalHistoryEntity(
+                        id = docId,
+                        userId = userId,
+                        serverId = server.id.ifBlank { "unknown" }.take(128),
+                        serverName = server.name.ifBlank { server.host }.take(80),
+                        protocol = server.protocol.take(32),
+                        status = statusStr,
+                        durationSeconds = telemetry.durationSeconds.coerceIn(0L, 31536000L),
+                        rxBytes = telemetry.totalRxBytes.coerceAtLeast(0L),
+                        txBytes = telemetry.totalTxBytes.coerceAtLeast(0L),
+                        latencyMs = (telemetry.latencyMs?.toLong() ?: -1L).coerceIn(-1L, 60000L),
+                        errorMessage = telemetry.errorMessage?.take(300),
+                        createdAtMillis = System.currentTimeMillis()
+                    )
+                )
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
         val path = "users/$userId/connection_history/$docId"
         return try {
             val uid = requireUserId()
             check(uid == userId) { "Cross-user write rejected" }
-            val statusStr = when (telemetry.state.name) {
-                "CONNECTED" -> "CONNECTED"
-                "ERROR" -> "ERROR"
-                else -> "DISCONNECTED"
-            }
             val payload = mapOf(
                 "userId" to uid,
                 "serverId" to server.id.ifBlank { "unknown" }.take(128),
@@ -306,6 +414,8 @@ class ServerRepository(
     }
 
     companion object {
+        const val GUEST_USER_ID = "guest_local"
+        const val SYSTEM_OWNER_ID = "SYSTEM"
         private val ID_REGEX = Regex("^[a-zA-Z0-9_\\-]+$")
     }
 }

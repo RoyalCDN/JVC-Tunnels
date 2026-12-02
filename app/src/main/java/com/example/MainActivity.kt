@@ -62,6 +62,7 @@ import com.example.data.DatabaseHelper
 import com.example.data.ServerRepository
 import com.example.data.SettingsDataStore
 import com.example.data.SubscriptionManager
+import com.example.data.findActivity
 import com.example.model.UiState
 import com.example.ui.AdminPanelScreen
 import com.example.ui.AdminViewModel
@@ -80,6 +81,7 @@ import com.example.ui.theme.PureWhite
 import com.example.ui.theme.TextMuted
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.launch
 
 private enum class MainTab {
     DASHBOARD, SERVERS, LOGS, SETTINGS
@@ -112,10 +114,13 @@ private fun JvcTunnelApp(
     settingsDataStore: SettingsDataStore
 ) {
     val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val currentUser: FirebaseUser? by authRepository.authStateFlow()
-        .collectAsStateWithLifecycle(initialValue = null)
+        .collectAsStateWithLifecycle(initialValue = authRepository.currentUserOrNull())
     val settings by settingsDataStore.settingsFlow
         .collectAsStateWithLifecycle(initialValue = com.example.model.VpnSettingsState())
+    val isGuestMode by settingsDataStore.guestModeFlow
+        .collectAsStateWithLifecycle(initialValue = false)
 
     var welcomeLang by rememberSaveable { mutableStateOf(settings.language) }
     LaunchedEffect(settings.language) {
@@ -123,23 +128,33 @@ private fun JvcTunnelApp(
     }
 
     LaunchedEffect(Unit) {
-        authRepository.attemptAutoSignIn(context)
+        authRepository.attemptAutoSignIn(context.findActivity() ?: context)
     }
 
     val user = currentUser
-    if (user == null) {
+    if (user == null && !isGuestMode) {
         WelcomeScreen(
             authRepository = authRepository,
             language = welcomeLang,
-            onLanguageChange = { welcomeLang = it },
+            onLanguageChange = { lang ->
+                welcomeLang = lang
+                scope.launch { settingsDataStore.setLanguage(lang) }
+            },
+            onEnterWithoutGoogle = {
+                scope.launch { settingsDataStore.setGuestMode(true) }
+            },
             onAuthSuccess = {
                 // AuthStateListener updates currentUser reactively
             }
         )
     } else {
-        key(user.uid) {
+        val sessionUid = user?.uid ?: ServerRepository.GUEST_USER_ID
+        val isCloudSignedIn = user != null
+        key("${sessionUid}_$isCloudSignedIn") {
             AuthenticatedShell(
                 user = user,
+                sessionUid = sessionUid,
+                isCloudSignedIn = isCloudSignedIn,
                 authRepository = authRepository,
                 settingsDataStore = settingsDataStore
             )
@@ -149,24 +164,28 @@ private fun JvcTunnelApp(
 
 @Composable
 private fun AuthenticatedShell(
-    user: FirebaseUser,
+    user: FirebaseUser?,
+    sessionUid: String,
+    isCloudSignedIn: Boolean,
     authRepository: AuthRepository,
     settingsDataStore: SettingsDataStore
 ) {
     val context = LocalContext.current
-    val uid = user.uid
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val uid = sessionUid
 
     val mainViewModel: MainViewModel = viewModel(
-        key = uid,
+        key = "${uid}_$isCloudSignedIn",
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY])
                 val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
                 val dbHelper = DatabaseHelper.getInstance(app)
                 val serverRepo = ServerRepository(db, dbHelper)
-                val subMgr = SubscriptionManager(db, serverRepo)
+                val subMgr = SubscriptionManager(db, serverRepo, dbHelper)
                 MainViewModel(
                     currentUserId = uid,
+                    isCloudSignedIn = isCloudSignedIn,
                     authRepository = authRepository,
                     serverRepository = serverRepo,
                     subscriptionManager = subMgr,
@@ -188,6 +207,8 @@ private fun AuthenticatedShell(
     val logs by mainViewModel.logs.collectAsStateWithLifecycle()
     val history by mainViewModel.connectionHistory.collectAsStateWithLifecycle()
     val isAdmin by mainViewModel.isAdmin.collectAsStateWithLifecycle()
+    val hasLocalAdmin by mainViewModel.hasLocalAdminAccount.collectAsStateWithLifecycle()
+    val localAdminEmail by mainViewModel.localAdminEmail.collectAsStateWithLifecycle()
     val bannerMessage by mainViewModel.bannerMessage.collectAsStateWithLifecycle()
 
     val strings = remember(settings.language) { stringsFor(settings.language) }
@@ -227,17 +248,23 @@ private fun AuthenticatedShell(
 
     if (showAdminPanel && isAdmin) {
         val adminViewModel: AdminViewModel = viewModel(
-            key = "admin_$uid",
+            key = "admin_${uid}_$isCloudSignedIn",
             factory = viewModelFactory {
                 initializer {
                     val app = checkNotNull(this[APPLICATION_KEY])
                     val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
-                    AdminViewModel(AdminRepository(db))
+                    val dbHelper = DatabaseHelper.getInstance(app)
+                    val serverRepo = ServerRepository(db, dbHelper)
+                    AdminViewModel(
+                        adminRepository = AdminRepository(db, dbHelper),
+                        subscriptionManager = SubscriptionManager(db, serverRepo, dbHelper)
+                    )
                 }
             }
         )
         AdminPanelScreen(
             adminViewModel = adminViewModel,
+            language = settings.language,
             onBack = { showAdminPanel = false }
         )
         return
@@ -258,9 +285,9 @@ private fun AuthenticatedShell(
     }
 
     val profile = (profileState as? UiState.Success)?.data
-    val fallbackName = user.displayName ?: user.email?.substringBefore("@") ?: "JVC User"
-    val fallbackEmail = user.email ?: ""
-    val fallbackPhoto = user.photoUrl?.toString()
+    val fallbackName = user?.displayName ?: user?.email?.substringBefore("@") ?: "JVC User"
+    val fallbackEmail = user?.email ?: if (settings.language == "km") "ចូលប្រើផ្ទាល់ (គ្មាន Google)" else "Direct Mode (No Google)"
+    val fallbackPhoto = user?.photoUrl?.toString()
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -390,7 +417,10 @@ private fun AuthenticatedShell(
                         fallbackName = fallbackName,
                         fallbackEmail = fallbackEmail,
                         fallbackPhoto = fallbackPhoto,
+                        isCloudSignedIn = isCloudSignedIn,
                         isAdmin = isAdmin,
+                        hasLocalAdmin = hasLocalAdmin,
+                        localAdminEmail = localAdminEmail,
                         settings = settings,
                         strings = strings,
                         onLanguageChange = { mainViewModel.setLanguage(it) },
@@ -400,6 +430,24 @@ private fun AuthenticatedShell(
                         onAllowInsecureTlsChange = { mainViewModel.setAllowInsecureTls(it) },
                         onSaveDns = { p, s -> mainViewModel.setDns(p, s) },
                         onPreferredProtocolChange = { mainViewModel.setPreferredProtocol(it) },
+                        onRegisterLocalAdmin = { email, pass ->
+                            mainViewModel.registerInitialLocalAdmin(email, pass)
+                        },
+                        onVerifyLocalAdmin = { email, pass ->
+                            mainViewModel.verifyLocalAdmin(email, pass)
+                        },
+                        onLinkGoogleAccount = {
+                            val host = context.findActivity()
+                            if (host != null) {
+                                scope.launch {
+                                    authRepository.signInWithGoogleInteractive(host).onFailure { err ->
+                                        mainViewModel.showBanner(
+                                            authRepository.formatAuthError(err, settings.language)
+                                        )
+                                    }
+                                }
+                            }
+                        },
                         onOpenAdminPanel = { showAdminPanel = true },
                         onLogout = { mainViewModel.signOut(context) }
                     )

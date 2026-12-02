@@ -33,12 +33,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class MainViewModel(
     private val currentUserId: String,
+    private val isCloudSignedIn: Boolean,
     private val authRepository: AuthRepository,
     private val serverRepository: ServerRepository,
     private val subscriptionManager: SubscriptionManager,
@@ -52,51 +54,94 @@ class MainViewModel(
     val settings: StateFlow<VpnSettingsState> = settingsDataStore.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), VpnSettingsState())
 
-    val userProfile: StateFlow<UiState<UserProfile?>> = authRepository.observeUserProfile(currentUserId)
-        .map<UserProfile?, UiState<UserProfile?>> { UiState.Success(it) }
-        .catch { error ->
-            val root = unwrapFirestoreError(error)
-            Log.w(TAG, "Profile error", root)
-            emit(UiState.Error(root.localizedMessage ?: "Failed to load profile"))
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+    val hasLocalAdminAccount: StateFlow<Boolean> = settingsDataStore.hasLocalAdminAccountFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
 
-    val folders: StateFlow<List<ServerFolder>> = serverRepository.observePublishedFolders()
-        .catch { error ->
-            unwrapFirestoreError(error)
-            emit(emptyList())
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val localAdminEmail: StateFlow<String?> = settingsDataStore.localAdminEmailFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
 
-    val publishedServers: StateFlow<List<VpnServerConfig>> = serverRepository.observePublishedServers()
-        .catch { error ->
-            unwrapFirestoreError(error)
-            emit(emptyList())
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val userProfile: StateFlow<UiState<UserProfile?>> = if (isCloudSignedIn) {
+        authRepository.observeUserProfile(currentUserId)
+            .map<UserProfile?, UiState<UserProfile?>> { UiState.Success(it) }
+            .catch { error ->
+                val root = unwrapFirestoreError(error)
+                Log.w(TAG, "Profile error", root)
+                emit(UiState.Error(root.localizedMessage ?: "Failed to load profile"))
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+    } else {
+        flowOf<UiState<UserProfile?>>(
+            UiState.Success(
+                UserProfile(
+                    id = currentUserId,
+                    userId = currentUserId,
+                    displayName = "JVC User",
+                    email = "Direct Access (No Google)",
+                    planTier = "free",
+                    accountStatus = "active",
+                    role = "user"
+                )
+            )
+        ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+    }
 
-    val userLocalConfigs: StateFlow<List<VpnServerConfig>> = serverRepository.observeUserLocalConfigs(currentUserId)
-        .catch { error ->
-            unwrapFirestoreError(error)
-            emit(emptyList())
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
-
-    val userSubscriptions: StateFlow<List<UserSubscription>> = serverRepository.observeUserSubscriptions(currentUserId)
-        .catch { error ->
-            unwrapFirestoreError(error)
-            emit(emptyList())
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
-
-    val publishedSubscriptions: StateFlow<List<PublishedSubscription>> = serverRepository.observePublishedSubscriptions()
+    val folders: StateFlow<List<ServerFolder>> = (
+        if (isCloudSignedIn) serverRepository.observePublishedFolders()
+        else serverRepository.observeLocalFolders()
+        )
         .catch { error ->
             unwrapFirestoreError(error)
             emit(emptyList())
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val connectionHistory: StateFlow<List<ConnectionSession>> = serverRepository.observeConnectionHistory(currentUserId)
+    val publishedServers: StateFlow<List<VpnServerConfig>> = combine(
+        if (isCloudSignedIn) serverRepository.observePublishedServers().catch { unwrapFirestoreError(it); emit(emptyList()) }
+        else flowOf(emptyList()),
+        serverRepository.observeLocalSystemServers().catch { emit(emptyList()) }
+    ) { cloudPub, localSys ->
+        if (isCloudSignedIn && cloudPub.isNotEmpty()) {
+            val cloudIds = cloudPub.map { it.id }.toSet()
+            cloudPub + localSys.filterNot { it.id in cloudIds }
+        } else {
+            localSys
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val userLocalConfigs: StateFlow<List<VpnServerConfig>> = (
+        if (isCloudSignedIn) serverRepository.observeUserLocalConfigs(currentUserId)
+        else serverRepository.observeLocalGuestConfigs(currentUserId)
+        )
+        .catch { error ->
+            unwrapFirestoreError(error)
+            emit(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val userSubscriptions: StateFlow<List<UserSubscription>> = (
+        if (isCloudSignedIn) serverRepository.observeUserSubscriptions(currentUserId)
+        else serverRepository.observeLocalSubscriptions(currentUserId)
+        )
+        .catch { error ->
+            unwrapFirestoreError(error)
+            emit(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val publishedSubscriptions: StateFlow<List<PublishedSubscription>> = (
+        if (isCloudSignedIn) serverRepository.observePublishedSubscriptions()
+        else flowOf(emptyList())
+        )
+        .catch { error ->
+            unwrapFirestoreError(error)
+            emit(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val connectionHistory: StateFlow<List<ConnectionSession>> = (
+        if (isCloudSignedIn) serverRepository.observeConnectionHistory(currentUserId)
+        else serverRepository.observeLocalHistory(currentUserId)
+        )
         .catch { error ->
             unwrapFirestoreError(error)
             emit(emptyList())
@@ -112,7 +157,7 @@ class MainViewModel(
         _localFavoritePublishedIds,
         latencies
     ) { pub, local, favPubIds, latencyMap ->
-        val merged = (pub.map { it.copy(favorite = it.id in favPubIds) } + local)
+        val merged = (pub.map { it.copy(favorite = it.favorite || it.id in favPubIds) } + local)
         merged.map { srv -> srv.copy(latencyMs = latencyMap[srv.id] ?: srv.latencyMs) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
@@ -130,8 +175,11 @@ class MainViewModel(
         if (memLogs.isNotEmpty()) memLogs else dbLogs
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    private val _isAdmin = MutableStateFlow(false)
-    val isAdmin: StateFlow<Boolean> = _isAdmin.asStateFlow()
+    private val _isCloudAdmin = MutableStateFlow(false)
+    private val _isLocalAdminUnlocked = MutableStateFlow(false)
+    val isAdmin: StateFlow<Boolean> = combine(_isCloudAdmin, _isLocalAdminUnlocked) { cloud, local ->
+        cloud || local
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
 
     private val _bannerMessage = MutableStateFlow<String?>(null)
     val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
@@ -140,12 +188,21 @@ class MainViewModel(
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
     init {
-        viewModelScope.launch {
-            _isAdmin.value = authRepository.isUserAdmin(currentUserId)
+        if (isCloudSignedIn) {
+            viewModelScope.launch {
+                _isCloudAdmin.value = authRepository.isUserAdmin(currentUserId)
+            }
         }
         viewModelScope.launch(Dispatchers.IO) {
+            serverRepository.ensureLocalDefaultFolders()
             val savedLogs = dbHelper.vpnLogDao().getRecentLogs().map {
-                VpnLogItem(it.id, it.timestampMillis, LogLevel.entries.firstOrNull { l -> l.name == it.level } ?: LogLevel.INFO, it.tag, it.message)
+                VpnLogItem(
+                    it.id,
+                    it.timestampMillis,
+                    LogLevel.entries.firstOrNull { l -> l.name == it.level } ?: LogLevel.INFO,
+                    it.tag,
+                    it.message
+                )
             }
             VPNManager.loadInitialLogs(savedLogs)
         }
@@ -166,6 +223,22 @@ class MainViewModel(
                 serverRepository.recordConnectionSession(currentUserId, snapshot)
             }
         }
+    }
+
+    suspend fun registerInitialLocalAdmin(email: String, password: String): Result<Unit> {
+        val res = settingsDataStore.registerInitialLocalAdmin(email, password)
+        if (res.isSuccess) {
+            _isLocalAdminUnlocked.value = true
+        }
+        return res
+    }
+
+    suspend fun verifyLocalAdmin(email: String, password: String): Boolean {
+        val ok = settingsDataStore.verifyLocalAdmin(email, password)
+        if (ok) {
+            _isLocalAdminUnlocked.value = true
+        }
+        return ok
     }
 
     fun selectServer(server: VpnServerConfig) {
@@ -206,7 +279,7 @@ class MainViewModel(
             _bannerMessage.value = "Account suspended. Please contact admin (@CDLSK7)."
             return
         }
-        if (target.tier == "premium" && profile?.planTier != "premium" && !_isAdmin.value) {
+        if (target.tier == "premium" && profile?.planTier != "premium" && !isAdmin.value) {
             _bannerMessage.value = "This is a Premium server. Contact @CDLSK7 to upgrade your account."
             return
         }
@@ -344,7 +417,9 @@ class MainViewModel(
     fun setLanguage(lang: String) {
         viewModelScope.launch {
             settingsDataStore.setLanguage(lang)
-            authRepository.updatePreferredLanguage(currentUserId, lang)
+            if (isCloudSignedIn) {
+                authRepository.updatePreferredLanguage(currentUserId, lang)
+            }
         }
     }
 
@@ -375,8 +450,16 @@ class MainViewModel(
     fun signOut(context: Context) {
         viewModelScope.launch {
             VPNManager.disconnect(context)
-            authRepository.signOut(context)
+            _isLocalAdminUnlocked.value = false
+            settingsDataStore.setGuestMode(false)
+            if (isCloudSignedIn) {
+                authRepository.signOut(context)
+            }
         }
+    }
+
+    fun showBanner(message: String) {
+        _bannerMessage.value = message
     }
 
     fun consumeBanner() {

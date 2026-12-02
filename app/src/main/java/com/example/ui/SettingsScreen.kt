@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
@@ -27,16 +28,22 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -48,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +64,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -75,6 +86,7 @@ import com.example.ui.theme.TelegramBg
 import com.example.ui.theme.TelegramBlue
 import com.example.ui.theme.TextDark
 import com.example.ui.theme.TextMuted
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -84,7 +96,10 @@ fun SettingsScreen(
     fallbackName: String,
     fallbackEmail: String,
     fallbackPhoto: String?,
+    isCloudSignedIn: Boolean,
     isAdmin: Boolean,
+    hasLocalAdmin: Boolean,
+    localAdminEmail: String?,
     settings: VpnSettingsState,
     strings: AppStrings,
     onLanguageChange: (String) -> Unit,
@@ -94,13 +109,17 @@ fun SettingsScreen(
     onAllowInsecureTlsChange: (Boolean) -> Unit,
     onSaveDns: (String, String) -> Unit,
     onPreferredProtocolChange: (String) -> Unit,
+    onRegisterLocalAdmin: suspend (String, String) -> Result<Unit>,
+    onVerifyLocalAdmin: suspend (String, String) -> Boolean,
+    onLinkGoogleAccount: () -> Unit,
     onOpenAdminPanel: () -> Unit,
     onLogout: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showDnsDialog by remember { mutableStateOf(false) }
     var showHelpDialog by remember { mutableStateOf(false) }
-    var showAdminDeniedDialog by remember { mutableStateOf(false) }
+    var showAdminAuthDialog by remember { mutableStateOf(false) }
 
     val dateFormatter = remember { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()) }
 
@@ -154,12 +173,16 @@ fun SettingsScreen(
                         Spacer(Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(name, style = MaterialTheme.typography.titleMedium, color = TextDark)
-                            Text(userProfile?.email?.ifBlank { fallbackEmail } ?: fallbackEmail, style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+                            Text(
+                                userProfile?.email?.ifBlank { fallbackEmail } ?: fallbackEmail,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextMuted
+                            )
                             Spacer(Modifier.height(4.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Surface(shape = RoundedCornerShape(8.dp), color = MintContainer) {
                                     Text(
-                                        text = "Plan: ${(userProfile?.planTier ?: "free").uppercase()}",
+                                        text = if (isCloudSignedIn) "Plan: ${(userProfile?.planTier ?: "free").uppercase()}" else "Mode: DIRECT",
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = EmeraldDeep,
@@ -169,13 +192,26 @@ fun SettingsScreen(
                                 val expiryText = userProfile?.expiresAt?.toDate()?.let { dateFormatter.format(it) } ?: "No expiry"
                                 Surface(shape = RoundedCornerShape(8.dp), color = MintCard) {
                                     Text(
-                                        text = "Exp: $expiryText",
+                                        text = if (isCloudSignedIn) "Exp: $expiryText" else "Local Device",
                                         fontSize = 11.sp,
                                         color = TextMuted,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    if (!isCloudSignedIn) {
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = onLinkGoogleAccount,
+                            modifier = Modifier.fillMaxWidth().testTag("link_google_btn"),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, EmeraldPrimary.copy(alpha = 0.5f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = EmeraldDeep)
+                        ) {
+                            Text(strings.signInGoogle, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -262,12 +298,12 @@ fun SettingsScreen(
                 }
             }
 
-            // Admin Panel Card
+            // Admin Panel Card (always visible; opens Gmail & Password gate if locked)
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable {
-                        if (isAdmin) onOpenAdminPanel() else showAdminDeniedDialog = true
+                        if (isAdmin) onOpenAdminPanel() else showAdminAuthDialog = true
                     }
                     .testTag("admin_panel_entry"),
                 shape = RoundedCornerShape(20.dp),
@@ -283,8 +319,8 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(strings.adminPanel, style = MaterialTheme.typography.titleMedium, color = TextDark)
                         Text(
-                            if (isAdmin) "Verified Administrator • Manage servers, folders & users"
-                            else "Restricted to authorized administrator accounts",
+                            if (isAdmin) strings.adminPanelSubUnlocked else strings.adminPanelSubLocked,
+                            fontFamily = if (settings.language == "km") KhmerFontFamily else null,
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextMuted
                         )
@@ -400,8 +436,10 @@ fun SettingsScreen(
             text = {
                 Text(
                     "JVC Tunnel supports VLESS and VMess over TCP, WebSocket, TLS, and Reality using Android VpnService TUN routing.\n\n" +
+                        "• Direct VPN access without requiring a Google account\n" +
                         "• Khmer & English bilingual interface\n" +
                         "• Import via Clipboard, QR, File, Subscription URL, or Manual form\n" +
+                        "• Admin Panel protected by Admin Gmail & Password\n" +
                         "• Telegram Support: @CDLSK7"
                 )
             },
@@ -411,15 +449,161 @@ fun SettingsScreen(
         )
     }
 
-    if (showAdminDeniedDialog) {
+    if (showAdminAuthDialog) {
+        val isKm = settings.language == "km"
+        var emailInput by remember { mutableStateOf(localAdminEmail ?: "") }
+        var passwordInput by remember { mutableStateOf("") }
+        var confirmPassword by remember { mutableStateOf("") }
+        var showPassword by remember { mutableStateOf(false) }
+        var errorText by remember { mutableStateOf<String?>(null) }
+        var isSubmitting by remember { mutableStateOf(false) }
+
         AlertDialog(
-            onDismissRequest = { showAdminDeniedDialog = false },
-            title = { Text("Administrator Access", fontWeight = FontWeight.Bold) },
+            onDismissRequest = { showAdminAuthDialog = false },
+            title = {
+                Text(
+                    text = when {
+                        !hasLocalAdmin && isKm -> "បង្កើតគណនី Admin (Gmail & ពាក្យសម្ងាត់)"
+                        !hasLocalAdmin -> "Setup Admin Account (Gmail & Password)"
+                        isKm -> "ចូលគណនី Admin Panel"
+                        else -> "Admin Login (Gmail & Password)"
+                    },
+                    fontFamily = if (isKm) KhmerFontFamily else null,
+                    fontWeight = FontWeight.Bold
+                )
+            },
             text = {
-                Text("Admin Panel access is verified by Firebase Authentication and Firestore role rules. Please sign in with an authorized administrator Google account.")
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = when {
+                            !hasLocalAdmin && isKm -> "កំណត់ Gmail និងពាក្យសម្ងាត់ Admin សម្រាប់គ្រប់គ្រង លុប និងនាំចូល System Server ទៅអ្នកប្រើប្រាស់។"
+                            !hasLocalAdmin -> "Set up your Admin Gmail and password to manage, delete, and import system servers for users."
+                            isKm -> "សូមបញ្ចូល Gmail និងពាក្យសម្ងាត់ Admin ដើម្បីចូលគ្រប់គ្រង Server។"
+                            else -> "Enter your registered Admin Gmail and password to manage system servers."
+                        },
+                        fontFamily = if (isKm) KhmerFontFamily else null,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMuted
+                    )
+
+                    OutlinedTextField(
+                        value = emailInput,
+                        onValueChange = { emailInput = it; errorText = null },
+                        label = { Text("Gmail / Email") },
+                        placeholder = { Text("admin@gmail.com") },
+                        leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        modifier = Modifier.fillMaxWidth().testTag("admin_email_input")
+                    )
+
+                    OutlinedTextField(
+                        value = passwordInput,
+                        onValueChange = { passwordInput = it; errorText = null },
+                        label = { Text(if (isKm) "ពាក្យសម្ងាត់ (យ៉ាងតិច 6 តួ)" else "Password (min 6 chars)") },
+                        leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = "Toggle password"
+                                )
+                            }
+                        },
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier.fillMaxWidth().testTag("admin_password_input")
+                    )
+
+                    if (!hasLocalAdmin) {
+                        OutlinedTextField(
+                            value = confirmPassword,
+                            onValueChange = { confirmPassword = it; errorText = null },
+                            label = { Text(if (isKm) "បញ្ជាក់ពាក្យសម្ងាត់" else "Confirm Password") },
+                            leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            modifier = Modifier.fillMaxWidth().testTag("admin_confirm_password_input")
+                        )
+                    }
+
+                    if (errorText != null) {
+                        Text(
+                            text = errorText.orEmpty(),
+                            color = ErrorCrimson,
+                            fontFamily = if (isKm) KhmerFontFamily else null,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+
+                    if (!isCloudSignedIn) {
+                        HorizontalDivider(color = SoftBorder)
+                        TextButton(
+                            onClick = {
+                                showAdminAuthDialog = false
+                                onLinkGoogleAccount()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                if (isKm) "ឬចូលដោយ Google Admin សម្រាប់ Cloud Sync"
+                                else "Or sign in with Cloud Admin Google Account",
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
             },
             confirmButton = {
-                TextButton(onClick = { showAdminDeniedDialog = false }) { Text("OK") }
+                Button(
+                    enabled = !isSubmitting,
+                    onClick = {
+                        if (!hasLocalAdmin && passwordInput != confirmPassword) {
+                            errorText = if (isKm) "ពាក្យសម្ងាត់ទាំងពីរមិនដូចគ្នាទេ" else "Passwords do not match"
+                            return@Button
+                        }
+                        isSubmitting = true
+                        scope.launch {
+                            if (!hasLocalAdmin) {
+                                val regRes = onRegisterLocalAdmin(emailInput, passwordInput)
+                                isSubmitting = false
+                                regRes.onSuccess {
+                                    showAdminAuthDialog = false
+                                    onOpenAdminPanel()
+                                }.onFailure { err ->
+                                    errorText = err.localizedMessage ?: "Registration failed"
+                                }
+                            } else {
+                                val ok = onVerifyLocalAdmin(emailInput, passwordInput)
+                                isSubmitting = false
+                                if (ok) {
+                                    showAdminAuthDialog = false
+                                    onOpenAdminPanel()
+                                } else {
+                                    errorText = if (isKm) "Gmail ឬពាក្យសម្ងាត់មិនត្រឹមត្រូវទេ" else "Invalid Admin Gmail or password"
+                                }
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = PureWhite),
+                    modifier = Modifier.testTag("admin_login_submit_btn")
+                ) {
+                    Text(
+                        when {
+                            !hasLocalAdmin && isKm -> "បង្កើត & ចូល"
+                            !hasLocalAdmin -> "Save & Open Admin"
+                            isKm -> "ចូលគណនី Admin"
+                            else -> "Unlock Admin Panel"
+                        }
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAdminAuthDialog = false }) {
+                    Text(if (isKm) "បោះបង់" else "Cancel")
+                }
             }
         )
     }

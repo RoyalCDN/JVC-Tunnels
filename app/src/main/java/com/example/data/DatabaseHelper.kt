@@ -10,11 +10,16 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import com.example.model.ConnectionSession
 import com.example.model.LogLevel
+import com.example.model.ServerFolder
+import com.example.model.UserSubscription
 import com.example.model.VpnLogItem
 import com.example.model.VpnServerConfig
+import com.google.firebase.Timestamp
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.util.Date
 
 @Entity(tableName = "vpn_logs")
 data class VpnLogEntity(
@@ -52,6 +57,44 @@ data class CachedServerEntity(
     val sortOrder: Long
 )
 
+@Entity(tableName = "local_folders")
+data class LocalFolderEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val carrierTag: String,
+    val sortOrder: Long,
+    val enabled: Boolean
+)
+
+@Entity(tableName = "local_subscriptions")
+data class LocalSubscriptionEntity(
+    @PrimaryKey val id: String,
+    val userId: String,
+    val name: String,
+    val url: String,
+    val carrierGroup: String,
+    val autoUpdate: Boolean,
+    val autoUpdateHours: Long,
+    val serverCount: Long,
+    val updatedAtMillis: Long
+)
+
+@Entity(tableName = "local_history")
+data class LocalHistoryEntity(
+    @PrimaryKey val id: String,
+    val userId: String,
+    val serverId: String,
+    val serverName: String,
+    val protocol: String,
+    val status: String,
+    val durationSeconds: Long,
+    val rxBytes: Long,
+    val txBytes: Long,
+    val latencyMs: Long,
+    val errorMessage: String?,
+    val createdAtMillis: Long
+)
+
 @Dao
 interface VpnLogDao {
     @Query("SELECT * FROM vpn_logs ORDER BY timestampMillis DESC LIMIT 300")
@@ -69,24 +112,87 @@ interface VpnLogDao {
 
 @Dao
 interface CachedServerDao {
-    @Query("SELECT * FROM cached_servers WHERE userId = :userId OR sourceType = 'PUBLISHED' ORDER BY sortOrder ASC, name ASC")
-    fun observeServers(userId: String): Flow<List<CachedServerEntity>>
+    @Query("SELECT * FROM cached_servers WHERE (userId = :userId OR (sourceType = 'PUBLISHED' AND enabled = 1)) ORDER BY sortOrder ASC, name ASC")
+    fun observeUserAndEnabledPublishedServers(userId: String): Flow<List<CachedServerEntity>>
+
+    @Query("SELECT * FROM cached_servers WHERE userId = :userId AND sourceType != 'PUBLISHED' ORDER BY sortOrder ASC, name ASC")
+    fun observeUserLocalConfigs(userId: String): Flow<List<CachedServerEntity>>
+
+    @Query("SELECT * FROM cached_servers WHERE sourceType = 'PUBLISHED' AND enabled = 1 ORDER BY sortOrder ASC, name ASC")
+    fun observeEnabledSystemServers(): Flow<List<CachedServerEntity>>
+
+    @Query("SELECT * FROM cached_servers WHERE sourceType = 'PUBLISHED' ORDER BY sortOrder ASC, name ASC")
+    fun observeAllSystemServers(): Flow<List<CachedServerEntity>>
+
+    @Query("SELECT * FROM cached_servers WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): CachedServerEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(items: List<CachedServerEntity>)
+
+    @Query("UPDATE cached_servers SET favorite = :favorite WHERE id = :id")
+    suspend fun setFavorite(id: String, favorite: Boolean)
+
+    @Query("UPDATE cached_servers SET enabled = :enabled WHERE id = :id")
+    suspend fun setEnabled(id: String, enabled: Boolean)
 
     @Query("DELETE FROM cached_servers WHERE id = :id")
     suspend fun deleteById(id: String)
 }
 
+@Dao
+interface LocalFolderDao {
+    @Query("SELECT * FROM local_folders WHERE enabled = 1 ORDER BY sortOrder ASC, name ASC")
+    fun observeEnabledFolders(): Flow<List<LocalFolderEntity>>
+
+    @Query("SELECT * FROM local_folders ORDER BY sortOrder ASC, name ASC")
+    fun observeAllFolders(): Flow<List<LocalFolderEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<LocalFolderEntity>)
+
+    @Query("SELECT COUNT(*) FROM local_folders")
+    suspend fun countFolders(): Int
+}
+
+@Dao
+interface LocalSubscriptionDao {
+    @Query("SELECT * FROM local_subscriptions WHERE userId = :userId ORDER BY updatedAtMillis DESC")
+    fun observeUserSubscriptions(userId: String): Flow<List<LocalSubscriptionEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: LocalSubscriptionEntity)
+
+    @Query("DELETE FROM local_subscriptions WHERE id = :subId")
+    suspend fun deleteById(subId: String)
+}
+
+@Dao
+interface LocalHistoryDao {
+    @Query("SELECT * FROM local_history WHERE userId = :userId ORDER BY createdAtMillis DESC LIMIT 100")
+    fun observeHistory(userId: String): Flow<List<LocalHistoryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(item: LocalHistoryEntity)
+}
+
 @Database(
-    entities = [VpnLogEntity::class, CachedServerEntity::class],
-    version = 1,
+    entities = [
+        VpnLogEntity::class,
+        CachedServerEntity::class,
+        LocalFolderEntity::class,
+        LocalSubscriptionEntity::class,
+        LocalHistoryEntity::class
+    ],
+    version = 2,
     exportSchema = false
 )
 abstract class DatabaseHelper : RoomDatabase() {
     abstract fun vpnLogDao(): VpnLogDao
     abstract fun cachedServerDao(): CachedServerDao
+    abstract fun localFolderDao(): LocalFolderDao
+    abstract fun localSubscriptionDao(): LocalSubscriptionDao
+    abstract fun localHistoryDao(): LocalHistoryDao
 
     companion object {
         @Volatile
@@ -98,7 +204,10 @@ abstract class DatabaseHelper : RoomDatabase() {
                     context.applicationContext,
                     DatabaseHelper::class.java,
                     "jvc_tunnel_local.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .fallbackToDestructiveMigration(true)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }
@@ -162,6 +271,50 @@ fun VpnServerConfig.toCachedEntity(ownerUid: String): CachedServerEntity = Cache
     favorite = favorite,
     sourceType = sourceType,
     sortOrder = sortOrder
+)
+
+fun LocalFolderEntity.toDomain(): ServerFolder = ServerFolder(
+    id = id,
+    name = name,
+    carrierTag = carrierTag,
+    sortOrder = sortOrder,
+    enabled = enabled
+)
+
+fun ServerFolder.toEntity(): LocalFolderEntity = LocalFolderEntity(
+    id = id,
+    name = name,
+    carrierTag = carrierTag,
+    sortOrder = sortOrder,
+    enabled = enabled
+)
+
+fun LocalSubscriptionEntity.toDomain(): UserSubscription = UserSubscription(
+    id = id,
+    userId = userId,
+    name = name,
+    url = url,
+    carrierGroup = carrierGroup,
+    autoUpdate = autoUpdate,
+    autoUpdateHours = autoUpdateHours,
+    serverCount = serverCount,
+    updatedAt = Timestamp(Date(updatedAtMillis))
+)
+
+fun LocalHistoryEntity.toDomain(): ConnectionSession = ConnectionSession(
+    id = id,
+    userId = userId,
+    serverId = serverId,
+    serverName = serverName,
+    protocol = protocol,
+    status = status,
+    durationSeconds = durationSeconds,
+    rxBytes = rxBytes,
+    txBytes = txBytes,
+    latencyMs = latencyMs,
+    errorMessage = errorMessage,
+    createdAt = Timestamp(Date(createdAtMillis)),
+    updatedAt = Timestamp(Date(createdAtMillis))
 )
 
 fun VpnLogDao.observeDomainLogs(): Flow<List<VpnLogItem>> =
