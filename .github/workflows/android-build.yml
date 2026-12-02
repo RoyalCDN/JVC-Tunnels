@@ -36,10 +36,46 @@ jobs:
 
       - name: Configure Firebase
         run: |
+          PKG_NAME=$(grep -oP 'applicationId\s*=?\s*["\x27]\K[^"\x27]+' app/build.gradle* | head -n 1)
+          if [ -z "$PKG_NAME" ]; then
+            PKG_NAME="com.jvc.tunnel"
+          fi
+          echo "Detected Package Name: $PKG_NAME"
+
           if [ -n "${{ secrets.GOOGLE_SERVICES_JSON }}" ]; then
             echo "${{ secrets.GOOGLE_SERVICES_JSON }}" | base64 --decode > app/google-services.json
           elif [ ! -f app/google-services.json ]; then
-            echo '{"project_info":{"project_number":"000000000000","project_id":"jvc-tunnel-placeholder","storage_bucket":"jvc-tunnel-placeholder.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:000000000000:android:0000000000000000","android_client_info":{"package_name":"com.jvc.tunnel"}},"oauth_client":[],"api_key":[{"current_key":"AIzaSyDummyKeyForCIBuildOnly000000000"}],"services":{"appinvite_service":{"other_platform_oauth_client":[]}}}],"configuration_version":"1"}' > app/google-services.json
+            cat <<EOF > app/google-services.json
+          {
+            "project_info": {
+              "project_number": "000000000000",
+              "project_id": "jvc-tunnel-placeholder",
+              "storage_bucket": "jvc-tunnel-placeholder.appspot.com"
+            },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:000000000000:android:0000000000000000",
+                  "android_client_info": {
+                    "package_name": "$PKG_NAME"
+                  }
+                },
+                "oauth_client": [],
+                "api_key": [
+                  {
+                    "current_key": "AIzaSyDummyKeyForCIBuildOnly000000000"
+                  }
+                ],
+                "services": {
+                  "appinvite_service": {
+                    "other_platform_oauth_client": []
+                  }
+                }
+              }
+            ],
+            "configuration_version": "1"
+          }
+          EOF
           fi
 
       - name: Generate Debug Keystore
