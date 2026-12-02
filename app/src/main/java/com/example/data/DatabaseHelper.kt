@@ -11,6 +11,7 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import com.example.model.Announcement
 import com.example.model.ConnectionSession
 import com.example.model.LogLevel
 import com.example.model.ServerFolder
@@ -94,6 +95,17 @@ data class LocalHistoryEntity(
     val latencyMs: Long,
     val errorMessage: String?,
     val createdAtMillis: Long
+)
+
+@Entity(tableName = "local_announcements")
+data class LocalAnnouncementEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val message: String,
+    val priority: String,
+    val enabled: Boolean,
+    val createdAtMillis: Long,
+    val updatedAtMillis: Long
 )
 
 @Dao
@@ -199,15 +211,45 @@ interface LocalHistoryDao {
     suspend fun insert(item: LocalHistoryEntity)
 }
 
+@Dao
+interface LocalAnnouncementDao {
+    @Query("SELECT * FROM local_announcements WHERE enabled = 1 ORDER BY updatedAtMillis DESC")
+    fun observePublishedAnnouncements(): Flow<List<LocalAnnouncementEntity>>
+
+    @Query("SELECT * FROM local_announcements ORDER BY updatedAtMillis DESC")
+    fun observeAllAnnouncements(): Flow<List<LocalAnnouncementEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<LocalAnnouncementEntity>)
+
+    @Query("UPDATE local_announcements SET enabled = :enabled WHERE id = :id")
+    suspend fun setEnabled(id: String, enabled: Boolean)
+
+    @Query("DELETE FROM local_announcements WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM local_announcements")
+    suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceAll(items: List<LocalAnnouncementEntity>) {
+        clearAll()
+        if (items.isNotEmpty()) {
+            upsertAll(items)
+        }
+    }
+}
+
 @Database(
     entities = [
         VpnLogEntity::class,
         CachedServerEntity::class,
         LocalFolderEntity::class,
         LocalSubscriptionEntity::class,
-        LocalHistoryEntity::class
+        LocalHistoryEntity::class,
+        LocalAnnouncementEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class DatabaseHelper : RoomDatabase() {
@@ -216,6 +258,7 @@ abstract class DatabaseHelper : RoomDatabase() {
     abstract fun localFolderDao(): LocalFolderDao
     abstract fun localSubscriptionDao(): LocalSubscriptionDao
     abstract fun localHistoryDao(): LocalHistoryDao
+    abstract fun localAnnouncementDao(): LocalAnnouncementDao
 
     companion object {
         @Volatile
@@ -339,6 +382,31 @@ fun LocalHistoryEntity.toDomain(): ConnectionSession = ConnectionSession(
     createdAt = Timestamp(Date(createdAtMillis)),
     updatedAt = Timestamp(Date(createdAtMillis))
 )
+
+fun LocalAnnouncementEntity.toDomain(): Announcement = Announcement(
+    id = id,
+    title = title,
+    message = message,
+    priority = priority,
+    enabled = enabled,
+    createdAt = Timestamp(Date(createdAtMillis)),
+    updatedAt = Timestamp(Date(updatedAtMillis))
+)
+
+fun Announcement.toEntity(): LocalAnnouncementEntity {
+    val now = System.currentTimeMillis()
+    val createdMs = createdAt?.toDate()?.time ?: now
+    val updatedMs = updatedAt?.toDate()?.time ?: now
+    return LocalAnnouncementEntity(
+        id = id,
+        title = title,
+        message = message,
+        priority = priority,
+        enabled = enabled,
+        createdAtMillis = createdMs,
+        updatedAtMillis = updatedMs
+    )
+}
 
 fun VpnLogDao.observeDomainLogs(): Flow<List<VpnLogItem>> =
     observeLogs().map { list -> list.map { it.toDomain() } }

@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import com.example.R
+import com.example.model.Announcement
 import com.example.model.ConnectionSession
 import com.example.model.PublishedSubscription
 import com.example.model.ServerFolder
@@ -135,6 +136,34 @@ class ServerRepository(
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(PublishedSubscription::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val root = unwrapFirestoreError(error)
+                    handleFirestoreError(root, OperationType.LIST, path)
+                    throw error
+                }
+        )
+    }
+
+    fun observeLocalAnnouncements(): Flow<List<Announcement>> =
+        dbHelper.localAnnouncementDao().observePublishedAnnouncements()
+            .map { list -> list.map { it.toDomain() } }
+
+    fun observePublishedAnnouncements(): Flow<List<Announcement>> = flow {
+        val path = "announcements"
+        emitAll(
+            db.collection(path)
+                .whereEqualTo("enabled", true)
+                .snapshots()
+                .map { snap ->
+                    val items = snap.toObjects(Announcement::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+                    if (!snap.metadata.isFromCache || items.isNotEmpty()) {
+                        runCatching {
+                            dbHelper.localAnnouncementDao().replaceAll(items.map { it.toEntity() })
+                        }
+                    }
+                    items
                 }
                 .catch { error ->
                     val root = unwrapFirestoreError(error)

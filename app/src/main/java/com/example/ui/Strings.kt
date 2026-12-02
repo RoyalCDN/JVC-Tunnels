@@ -50,7 +50,9 @@ data class AppStrings(
     val adminPanelSubUnlocked: String,
     val adminPanelSubLocked: String,
     val helpAndInfo: String,
-    val logout: String
+    val logout: String,
+    val announcementsTitle: String,
+    val noAnnouncementsYet: String
 )
 
 fun stringsFor(lang: String): AppStrings {
@@ -105,7 +107,9 @@ fun stringsFor(lang: String): AppStrings {
             adminPanelSubUnlocked = "បានផ្ទៀងផ្ទាត់ • គ្រប់គ្រង និងនាំចូល Server",
             adminPanelSubLocked = "ត្រូវការ Gmail និងពាក្យសម្ងាត់ដើម្បីគ្រប់គ្រង Server",
             helpAndInfo = "ជំនួយ និងព័ត៌មាន",
-            logout = "ចាកចេញពី Admin Panel"
+            logout = "ចាកចេញពី Admin Panel",
+            announcementsTitle = "សេចក្តីប្រកាស",
+            noAnnouncementsYet = "មិនទាន់មានសេចក្តីប្រកាសថ្មីនៅឡើយទេ"
         )
     } else {
         AppStrings(
@@ -158,7 +162,9 @@ fun stringsFor(lang: String): AppStrings {
             adminPanelSubUnlocked = "Verified Admin • Manage, import & delete system servers",
             adminPanelSubLocked = "Requires Admin Gmail & password to manage system servers",
             helpAndInfo = "Help & Information",
-            logout = "Lock Admin Panel"
+            logout = "Lock Admin Panel",
+            announcementsTitle = "Announcements",
+            noAnnouncementsYet = "No announcements published yet"
         )
     }
 }

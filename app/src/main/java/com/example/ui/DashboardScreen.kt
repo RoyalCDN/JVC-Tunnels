@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.DataUsage
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Group
@@ -73,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.model.Announcement
 import com.example.model.UserProfile
 import com.example.model.VpnConnectionState
 import com.example.model.VpnLogItem
@@ -105,6 +107,7 @@ fun DashboardScreen(
     telemetry: VpnTelemetry,
     selectedServer: VpnServerConfig?,
     recentLogs: List<VpnLogItem>,
+    announcements: List<Announcement> = emptyList(),
     appUserCount: Int = 1,
     strings: AppStrings,
     onPowerClick: () -> Unit,
@@ -260,11 +263,22 @@ fun DashboardScreen(
                     onClick = { showNotificationsDialog = true },
                     modifier = Modifier.testTag("dashboard_notification_btn")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Notifications,
-                        contentDescription = "Notifications",
-                        tint = TextDark
-                    )
+                    Box {
+                        Icon(
+                            imageVector = Icons.Default.Notifications,
+                            contentDescription = "Notifications",
+                            tint = TextDark
+                        )
+                        if (announcements.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .align(Alignment.TopEnd)
+                                    .clip(CircleShape)
+                                    .background(ErrorCrimson)
+                            )
+                        }
+                    }
                 }
                 IconButton(
                     onClick = onRefreshClick,
@@ -290,7 +304,84 @@ fun DashboardScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(22.dp))
+        val topAnnouncement = announcements.firstOrNull()
+        if (topAnnouncement != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            val bannerBg = when (topAnnouncement.priority) {
+                "urgent" -> ErrorBg
+                "warning" -> StatusAmberBg
+                else -> MintCard
+            }
+            val bannerAccent = when (topAnnouncement.priority) {
+                "urgent" -> ErrorCrimson
+                "warning" -> StatusAmber
+                else -> EmeraldPrimary
+            }
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 600.dp)
+                    .clickable { showNotificationsDialog = true }
+                    .testTag("dashboard_announcement_card"),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = bannerBg),
+                border = BorderStroke(1.dp, bannerAccent.copy(alpha = 0.45f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(bannerAccent.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Campaign,
+                            contentDescription = strings.announcementsTitle,
+                            tint = bannerAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = topAnnouncement.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = TextDark,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = topAnnouncement.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (announcements.size > 1) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = PureWhite
+                        ) {
+                            Text(
+                                text = "+${announcements.size - 1}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = bannerAccent,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(18.dp))
 
         // Large VPN Power Button
         Box(
@@ -587,17 +678,36 @@ fun DashboardScreen(
     if (showNotificationsDialog) {
         AlertDialog(
             onDismissRequest = { showNotificationsDialog = false },
-            title = { Text("Recent Alerts & Events", fontWeight = FontWeight.Bold) },
+            title = { Text(strings.announcementsTitle, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (recentLogs.isEmpty()) {
-                        Text("No alerts yet. Connect to a server to monitor live tunnel status.")
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (announcements.isEmpty()) {
+                        Text(strings.noAnnouncementsYet, color = TextMuted)
                     } else {
-                        recentLogs.take(5).forEach { log ->
+                        announcements.forEach { ann ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MintSurface,
+                                border = BorderStroke(1.dp, SoftBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(ann.title, fontWeight = FontWeight.Bold, color = TextDark)
+                                    Text(ann.message, style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+                                }
+                            }
+                        }
+                    }
+                    if (recentLogs.isNotEmpty()) {
+                        Text("Recent Tunnel Events", fontWeight = FontWeight.Bold, color = TextDark)
+                        recentLogs.take(4).forEach { log ->
                             Text(
                                 text = "• [${log.tag}] ${log.message}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextDark
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted
                             )
                         }
                     }
@@ -605,7 +715,7 @@ fun DashboardScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showNotificationsDialog = false }) {
-                    Text("Close")
+                    Text("OK")
                 }
             }
         )

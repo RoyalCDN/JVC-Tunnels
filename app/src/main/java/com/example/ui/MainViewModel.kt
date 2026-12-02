@@ -13,6 +13,7 @@ import com.example.data.SubscriptionManager
 import com.example.data.VpnLogEntity
 import com.example.data.observeDomainLogs
 import com.example.data.unwrapFirestoreError
+import com.example.model.Announcement
 import com.example.model.ConfigSourceType
 import com.example.model.ConnectionSession
 import com.example.model.LogLevel
@@ -136,6 +137,13 @@ class MainViewModel(
 
     val appUserCount: StateFlow<Int> = serverRepository.observeAppUserCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 1)
+
+    val announcements: StateFlow<List<Announcement>> = combine(
+        serverRepository.observePublishedAnnouncements().catch { unwrapFirestoreError(it); emit(emptyList()) },
+        serverRepository.observeLocalAnnouncements().catch { emit(emptyList()) }
+    ) { cloud, local ->
+        if (cloud.isNotEmpty()) cloud else local
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val connectionHistory: StateFlow<List<ConnectionSession>> = (
         if (isCloudSignedIn) serverRepository.observeConnectionHistory(currentUserId)

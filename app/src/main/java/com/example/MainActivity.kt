@@ -150,6 +150,7 @@ private fun JvcTunnelShell(
     val hasLocalAdmin by mainViewModel.hasLocalAdminAccount.collectAsStateWithLifecycle()
     val localAdminEmail by mainViewModel.localAdminEmail.collectAsStateWithLifecycle()
     val appUserCount by mainViewModel.appUserCount.collectAsStateWithLifecycle()
+    val announcements by mainViewModel.announcements.collectAsStateWithLifecycle()
     val bannerMessage by mainViewModel.bannerMessage.collectAsStateWithLifecycle()
 
     val strings = remember(settings.language) { stringsFor(settings.language) }
@@ -331,6 +332,7 @@ private fun JvcTunnelShell(
                         telemetry = telemetry,
                         selectedServer = selectedServer,
                         recentLogs = logs,
+                        announcements = announcements,
                         appUserCount = appUserCount,
                         strings = strings,
                         onPowerClick = {

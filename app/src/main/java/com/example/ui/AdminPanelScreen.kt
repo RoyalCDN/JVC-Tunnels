@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ContentCopy
@@ -69,6 +70,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Surface
+import com.example.model.Announcement
 import com.example.model.PublishedSubscription
 import com.example.model.ServerFolder
 import com.example.model.VpnProtocol
@@ -77,6 +79,7 @@ import com.example.model.VpnServerConfig
 import com.example.model.VpnTransport
 import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.ErrorBg
 import com.example.ui.theme.ErrorCrimson
 import com.example.ui.theme.KhmerFontFamily
 import com.example.ui.theme.MintContainer
@@ -105,6 +108,7 @@ fun AdminPanelScreen(
     val folders by adminViewModel.folders.collectAsStateWithLifecycle()
     val servers by adminViewModel.servers.collectAsStateWithLifecycle()
     val subscriptions by adminViewModel.subscriptions.collectAsStateWithLifecycle()
+    val announcements by adminViewModel.announcements.collectAsStateWithLifecycle()
     val isCloudSyncActive by adminViewModel.isCloudSyncActive.collectAsStateWithLifecycle()
     val appUserCount by adminViewModel.appUserCount.collectAsStateWithLifecycle()
     val statusMsg by adminViewModel.statusMessage.collectAsStateWithLifecycle()
@@ -116,6 +120,8 @@ fun AdminPanelScreen(
     var showImportSystemServers by remember { mutableStateOf(false) }
     var showCreateFolder by remember { mutableStateOf(false) }
     var showCreateSub by remember { mutableStateOf(false) }
+    var editingAnnouncement by remember { mutableStateOf<Announcement?>(null) }
+    var showCreateAnnouncement by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -270,9 +276,22 @@ fun AdminPanelScreen(
             }
 
             TabRow(selectedTabIndex = tabIndex, containerColor = PureWhite) {
-                Tab(selected = tabIndex == 0, onClick = { tabIndex = 0 }, text = { Text("Servers (${servers.size})") })
-                Tab(selected = tabIndex == 1, onClick = { tabIndex = 1 }, text = { Text("Folders (${folders.size})") })
-                Tab(selected = tabIndex == 2, onClick = { tabIndex = 2 }, text = { Text("Subs (${subscriptions.size})") })
+                Tab(selected = tabIndex == 0, onClick = { tabIndex = 0 }, text = { Text("Servers (${servers.size})", fontSize = 12.sp, maxLines = 1) })
+                Tab(selected = tabIndex == 1, onClick = { tabIndex = 1 }, text = { Text("Folders (${folders.size})", fontSize = 12.sp, maxLines = 1) })
+                Tab(selected = tabIndex == 2, onClick = { tabIndex = 2 }, text = { Text("Subs (${subscriptions.size})", fontSize = 12.sp, maxLines = 1) })
+                Tab(
+                    selected = tabIndex == 3,
+                    onClick = { tabIndex = 3 },
+                    modifier = Modifier.testTag("admin_tab_announcements"),
+                    text = {
+                        Text(
+                            if (isKm) "ប្រកាស (${announcements.size})" else "Notices (${announcements.size})",
+                            fontFamily = if (isKm) KhmerFontFamily else null,
+                            fontSize = 12.sp,
+                            maxLines = 1
+                        )
+                    }
+                )
             }
 
             when (tabIndex) {
@@ -451,8 +470,117 @@ fun AdminPanelScreen(
                         }
                     }
                 }
+                3 -> {
+                    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+                        Button(
+                            onClick = { showCreateAnnouncement = true },
+                            modifier = Modifier.fillMaxWidth().testTag("admin_add_announcement_btn"),
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = PureWhite)
+                        ) {
+                            Icon(Icons.Default.Campaign, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (isKm) "បង្កើតការប្រកាសថ្មី" else "Create Announcement",
+                                fontFamily = if (isKm) KhmerFontFamily else null
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        if (announcements.isEmpty()) {
+                            Card(
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                                border = BorderStroke(1.dp, SoftBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = if (isKm) "មិនទាន់មានសេចក្តីប្រកាសនៅឡើយទេ។ ចុចប៊ូតុងខាងលើដើម្បីប្រកាសទៅអ្នកប្រើប្រាស់ទាំងអស់។"
+                                    else "No announcements yet. Tap above to broadcast a notice to all users.",
+                                    color = TextMuted,
+                                    modifier = Modifier.padding(16.dp)
+                                )
+                            }
+                        } else {
+                            LazyColumn(
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                contentPadding = PaddingValues(bottom = 24.dp)
+                            ) {
+                                items(announcements, key = { it.id }) { ann ->
+                                    val badgeBg = when (ann.priority) {
+                                        "urgent" -> ErrorBg
+                                        "warning" -> StatusAmberBg
+                                        else -> MintContainer
+                                    }
+                                    val badgeFg = when (ann.priority) {
+                                        "urgent" -> ErrorCrimson
+                                        "warning" -> StatusAmber
+                                        else -> EmeraldDeep
+                                    }
+                                    Card(
+                                        shape = RoundedCornerShape(16.dp),
+                                        colors = CardDefaults.cardColors(containerColor = PureWhite),
+                                        border = BorderStroke(1.dp, SoftBorder)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = badgeBg
+                                                ) {
+                                                    Text(
+                                                        text = ann.priority.uppercase(),
+                                                        color = badgeFg,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 10.sp,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                                Text(ann.title, fontWeight = FontWeight.Bold, color = TextDark)
+                                                Text(ann.message, style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+                                            }
+                                            Switch(
+                                                checked = ann.enabled,
+                                                onCheckedChange = { adminViewModel.toggleAnnouncementEnabled(ann.id, it) }
+                                            )
+                                            IconButton(onClick = { editingAnnouncement = ann }) {
+                                                Icon(Icons.Default.Edit, contentDescription = "Edit announcement", tint = EmeraldPrimary)
+                                            }
+                                            IconButton(
+                                                onClick = { adminViewModel.deleteAnnouncement(ann.id) },
+                                                modifier = Modifier.testTag("admin_delete_announcement_${ann.id}")
+                                            ) {
+                                                Icon(Icons.Default.Delete, contentDescription = "Delete announcement", tint = ErrorCrimson)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+
+    if (showCreateAnnouncement || editingAnnouncement != null) {
+        AdminAnnouncementDialog(
+            existing = editingAnnouncement,
+            isKm = isKm,
+            onSave = { ann ->
+                adminViewModel.saveAnnouncement(ann)
+                showCreateAnnouncement = false
+                editingAnnouncement = null
+            },
+            onDismiss = {
+                showCreateAnnouncement = false
+                editingAnnouncement = null
+            }
+        )
     }
 
     if (showCreateServer || editingServer != null) {
@@ -812,6 +940,96 @@ private fun AdminImportSystemServersDialog(
                 modifier = Modifier.testTag("admin_import_confirm_btn")
             ) {
                 Text(if (isKm) "នាំចូលទៅអ្នកប្រើប្រាស់" else "Import for Users")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(if (isKm) "បោះបង់" else "Cancel") }
+        }
+    )
+}
+
+@Composable
+private fun AdminAnnouncementDialog(
+    existing: Announcement?,
+    isKm: Boolean,
+    onSave: (Announcement) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var title by remember { mutableStateOf(existing?.title ?: "") }
+    var message by remember { mutableStateOf(existing?.message ?: "") }
+    var priority by remember { mutableStateOf(existing?.priority ?: "info") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                if (existing == null) {
+                    if (isKm) "បង្កើតការប្រកាសថ្មី" else "Publish Announcement"
+                } else {
+                    if (isKm) "កែសម្រួលការប្រកាស" else "Edit Announcement"
+                },
+                fontFamily = if (isKm) KhmerFontFamily else null,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it; errorMsg = null },
+                    label = { Text(if (isKm) "ចំណងជើងការប្រកាស" else "Announcement Title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("admin_announcement_title_input")
+                )
+                OutlinedTextField(
+                    value = message,
+                    onValueChange = { message = it; errorMsg = null },
+                    label = { Text(if (isKm) "ខ្លឹមសារការប្រកាស" else "Message to all users") },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth().testTag("admin_announcement_message_input")
+                )
+                Text(if (isKm) "កម្រិតអាទិភាព" else "Priority", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("info", "warning", "urgent").forEach { level ->
+                        FilterChip(
+                            selected = priority == level,
+                            onClick = { priority = level },
+                            label = { Text(level.uppercase()) }
+                        )
+                    }
+                }
+                if (errorMsg != null) {
+                    Text(errorMsg.orEmpty(), color = ErrorCrimson, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (title.isBlank() || message.isBlank()) {
+                        errorMsg = if (isKm) "សូមបញ្ចូលចំណងជើង និងខ្លឹមសារ" else "Title and message are required"
+                        return@Button
+                    }
+                    onSave(
+                        (existing ?: Announcement()).copy(
+                            id = existing?.id?.takeIf { it.isNotBlank() }
+                                ?: "ann_${UUID.randomUUID().toString().replace("-", "").take(12)}",
+                            title = title.trim(),
+                            message = message.trim(),
+                            priority = priority,
+                            enabled = existing?.enabled ?: true
+                        )
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = PureWhite),
+                modifier = Modifier.testTag("admin_announcement_save_btn")
+            ) {
+                Text(if (isKm) "ផ្សាយការប្រកាស" else "Publish")
             }
         },
         dismissButton = {

@@ -170,6 +170,18 @@ data class ConnectionSession(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class Announcement(
+    @DocumentId val id: String = "",
+    val title: String = "",
+    val message: String = "",
+    val priority: String = "info",
+    val enabled: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
 data class VpnLogItem(
     val id: Long = 0L,
     val timestampMillis: Long = System.currentTimeMillis(),

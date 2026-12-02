@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AdminRepository
 import com.example.data.SubscriptionManager
 import com.example.data.unwrapFirestoreError
+import com.example.model.Announcement
 import com.example.model.ConfigSourceType
 import com.example.model.PublishedSubscription
 import com.example.model.ServerFolder
@@ -49,6 +50,13 @@ class AdminViewModel(
     val subscriptions: StateFlow<List<PublishedSubscription>> = isCloudSyncActive
         .flatMapLatest {
             adminRepository.observeAllSubscriptions()
+                .catch { error -> unwrapFirestoreError(error); emit(emptyList()) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val announcements: StateFlow<List<Announcement>> = isCloudSyncActive
+        .flatMapLatest {
+            adminRepository.observeAllAnnouncements()
                 .catch { error -> unwrapFirestoreError(error); emit(emptyList()) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
@@ -184,6 +192,28 @@ class AdminViewModel(
     fun deletePublishedSubscription(subId: String) {
         viewModelScope.launch {
             adminRepository.deletePublishedSubscription(subId)
+        }
+    }
+
+    fun saveAnnouncement(announcement: Announcement) {
+        viewModelScope.launch {
+            adminRepository.saveAnnouncement(announcement)
+                .onSuccess { _statusMessage.value = "Announcement '${announcement.title}' published${cloudSuffix()}" }
+                .onFailure { _statusMessage.value = it.localizedMessage ?: "Failed to publish announcement" }
+        }
+    }
+
+    fun toggleAnnouncementEnabled(announcementId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            adminRepository.toggleAnnouncementEnabled(announcementId, enabled)
+        }
+    }
+
+    fun deleteAnnouncement(announcementId: String) {
+        viewModelScope.launch {
+            adminRepository.deleteAnnouncement(announcementId)
+                .onSuccess { _statusMessage.value = "Announcement removed${cloudSuffix()}" }
+                .onFailure { _statusMessage.value = it.localizedMessage ?: "Failed to delete announcement" }
         }
     }
 

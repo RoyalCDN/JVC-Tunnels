@@ -326,3 +326,57 @@ test("User subcollections (local_configs, subscriptions, connection_history) are
     })
   );
 });
+
+test("Verified admin publishes and updates announcements; users only read enabled notices", async () => {
+  const adminDb = adminContext().firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    adminDb.collection("announcements").doc("ann_1").set({
+      title: "Server Maintenance",
+      message: "SG Metfone node upgraded to 10Gbps.",
+      priority: "info",
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    adminDb.collection("announcements").doc("ann_draft").set({
+      title: "Hidden Draft",
+      message: "Internal note",
+      priority: "warning",
+      enabled: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Regular users & unauthenticated clients can query enabled announcements only
+  await assertSucceeds(
+    unauthDb.collection("announcements").where("enabled", "==", true).get()
+  );
+  await assertFails(unauthDb.collection("announcements").get());
+  await assertFails(aliceDb.collection("announcements").doc("ann_draft").get());
+  await assertFails(
+    unauthDb.collection("announcements").doc("ann_bad").set({
+      title: "Spam",
+      message: "Unauthorized",
+      priority: "urgent",
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    adminDb.collection("announcements").doc("ann_1").update({
+      priority: "urgent",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(adminDb.collection("announcements").doc("ann_draft").delete());
+});

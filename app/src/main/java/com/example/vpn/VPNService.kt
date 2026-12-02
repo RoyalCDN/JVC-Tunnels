@@ -163,20 +163,26 @@ class JvcVpnService : VpnService() {
             }
 
             // 3. Establish Android TUN interface and exclude our own app package so Xray outbound sockets bypass TUN natively
-            val primaryDns = settings.primaryDns.ifBlank { "1.1.1.1" }
-            val secondaryDns = settings.secondaryDns.ifBlank { "8.8.8.8" }
+            val primaryDns = settings.primaryDns.trim().ifBlank { "1.1.1.1" }
+            val secondaryDns = settings.secondaryDns.trim().ifBlank { "8.8.8.8" }
             val established = runCatching {
                 val builder = Builder()
                     .setSession("JVC Tunnel - ${server.name}")
                     .setMtu(TUN_MTU)
-                    .addAddress("10.1.0.1", 24)
+                    .addAddress("10.1.0.1", 30)
+                    .addAddress("fdfe:dcba:9876::1", 126)
                     .addDnsServer(primaryDns)
                     .addDnsServer(secondaryDns)
 
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    builder.setMetered(false)
+                }
+
                 if (settings.autoRouteEnabled) {
                     builder.addRoute("0.0.0.0", 0)
+                    builder.addRoute("::", 0)
                 } else {
-                    builder.addRoute("10.1.0.0", 24)
+                    builder.addRoute("10.1.0.0", 30)
                 }
 
                 // Prevent routing loop for our own Xray-core outbound sockets and Firebase sync
@@ -197,38 +203,64 @@ class JvcVpnService : VpnService() {
 
             tunInterface = established
 
-            // 4. Write hev-socks5-tunnel YAML config and attach native TUN -> SOCKS5 forwarder
+            // 4. Write hev-socks5-tunnel YAML config (with explicit tunnel.ipv4/ipv6) and attach native TUN -> SOCKS5 forwarder
             val hevStart = runCatching {
                 val configFile = File(filesDir, "hev-tunnel.yml")
                 configFile.writeText(buildHevTunnelYaml(mtu = TUN_MTU, socksPort = V2RayEngine.LOCAL_SOCKS_PORT))
                 TProxyService.TProxyStartService(configFile.absolutePath, established.fd)
             }
 
-            if (hevStart.isFailure) {
-                val err = hevStart.exceptionOrNull()?.localizedMessage ?: "Failed to start hev-socks5-tunnel"
-                VPNManager.appendLog(LogLevel.ERROR, "hev-socks5-tunnel", err)
-                cleanupActiveTunnelResources()
-                VPNManager.updateTelemetryError(err)
-                teardownForeground()
-                stopSelf()
-                return@launch
+            val tunnelBackendLabel: String
+            if (hevStart.isSuccess) {
+                hevTunnelActive = true
+                tunnelBackendLabel = "hev-socks5-tunnel"
+            } else {
+                val err = hevStart.exceptionOrNull()?.localizedMessage ?: "hev-socks5-tunnel unavailable"
+                VPNManager.appendLog(LogLevel.WARNING, "TUN", "$err — switching to AndroidLibXrayLite native TUN")
+                val nativeResult = engine.startCore(
+                    context = this@JvcVpnService,
+                    config = server,
+                    settings = settings,
+                    onLog = { msg -> VPNManager.appendLog(LogLevel.INFO, "Xray", msg) },
+                    onCoreShutdown = {
+                        if (!userRequestedDisconnect && tunInterface != null) {
+                            VPNManager.appendLog(LogLevel.WARNING, "Xray", "Core exited unexpectedly")
+                        }
+                    },
+                    tunFd = established.fd,
+                    useNativeTunInbound = true
+                )
+                if (nativeResult.isFailure) {
+                    val nativeErr = nativeResult.exceptionOrNull()?.localizedMessage ?: err
+                    VPNManager.appendLog(LogLevel.ERROR, "TUN", nativeErr)
+                    cleanupActiveTunnelResources()
+                    VPNManager.updateTelemetryError(nativeErr)
+                    teardownForeground()
+                    stopSelf()
+                    return@launch
+                }
+                tunnelBackendLabel = "AndroidLibXrayLite TUN"
             }
-            hevTunnelActive = true
 
             registerNetworkCallback()
             VPNManager.markConnected(server, latencyMs)
             VPNManager.appendLog(
                 LogLevel.SUCCESS,
                 "Tunnel",
-                "Xray (${engine.coreVersion()}) + hev-socks5-tunnel active (10.1.0.1/24, DNS=$primaryDns). Connected to ${server.name} in ${latencyMs}ms"
+                "Xray (${engine.coreVersion()}) + $tunnelBackendLabel active (10.1.0.1/30, DNS=$primaryDns). Connected to ${server.name} in ${latencyMs}ms"
             )
 
-            // 5. Measure true end-to-end tunnel HTTP 204 delay asynchronously
+            // 5. Measure true end-to-end internet HTTP 204 delay through the active proxy outbound asynchronously
             serviceScope.launch {
-                val coreDelay = engine.measureCoreDelay()
+                var coreDelay = engine.measureCoreDelay("https://www.gstatic.com/generate_204")
+                if (coreDelay <= 0) {
+                    coreDelay = engine.measureCoreDelay("http://cp.cloudflare.com/generate_204")
+                }
                 if (coreDelay > 0 && engine.isCoreRunning()) {
                     VPNManager.updateLatency(server.id, coreDelay)
-                    VPNManager.appendLog(LogLevel.INFO, "Latency", "Real tunnel delay for ${server.name}: ${coreDelay}ms")
+                    VPNManager.appendLog(LogLevel.SUCCESS, "Internet", "Real internet verified via ${server.name}: ${coreDelay}ms")
+                } else if (engine.isCoreRunning()) {
+                    VPNManager.appendLog(LogLevel.WARNING, "Internet", "Tunnel active, but remote internet probe (HTTP 204) timed out — verify server UUID/path/SNI")
                 }
             }
 
@@ -238,7 +270,11 @@ class JvcVpnService : VpnService() {
 
     private fun buildHevTunnelYaml(mtu: Int, socksPort: Int): String = """
         tunnel:
+          name: tun0
           mtu: $mtu
+          multi-queue: false
+          ipv4: 10.1.0.2
+          ipv6: 'fdfe:dcba:9876::2'
         socks5:
           port: $socksPort
           address: 127.0.0.1

@@ -155,6 +155,15 @@ service cloud.firestore {
         data.lastActiveAt is timestamp && data.lastActiveAt <= request.time;
     }
 
+    function isValidAnnouncement(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 1000 &&
+        data.priority in ['info', 'warning', 'urgent'] &&
+        data.enabled is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     match /admins/{adminId} {
       allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
       allow list: if isBootstrappedAdmin();
@@ -295,6 +304,20 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'url', 'folderId', 'enabled', 'autoUpdateHours', 'serverCount', 'updatedAt']);
       allow delete: if isValidId(subId) && isAdmin();
+    }
+
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId) && (existing().enabled == true || isAdmin());
+      allow list: if existing().enabled == true || isAdmin();
+      allow create: if isValidId(announcementId) && isAdmin() &&
+        incoming().keys().hasAll(['title', 'message', 'priority', 'enabled', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['title', 'message', 'priority', 'enabled', 'createdAt', 'updatedAt']) &&
+        isValidAnnouncement(incoming());
+      allow update: if isValidId(announcementId) && isAdmin() &&
+        isValidAnnouncement(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'message', 'priority', 'enabled', 'updatedAt']);
+      allow delete: if isValidId(announcementId) && isAdmin();
     }
   }
 }

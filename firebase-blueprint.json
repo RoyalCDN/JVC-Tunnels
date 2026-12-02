@@ -156,6 +156,20 @@
         "lastActiveAt": { "type": "string", "format": "date-time", "description": "Most recent check-in server timestamp" }
       },
       "required": ["deviceId", "appVersion", "language", "createdAt", "lastActiveAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Admin-published announcement or notice shown to all JVC Tunnel users.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "description": "Announcement headline" },
+        "message": { "type": "string", "description": "Announcement body message" },
+        "priority": { "type": "string", "enum": ["info", "warning", "urgent"], "description": "Visual priority level" },
+        "enabled": { "type": "boolean", "description": "Whether announcement is published to users" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Creation server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last update server timestamp" }
+      },
+      "required": ["title", "message", "priority", "enabled", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -190,6 +204,10 @@
     "/app_clients/{deviceId}": {
       "schema": { "$ref": "#/entities/AppClient" },
       "description": "Anonymous install check-in documents for live app user counting"
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Admin-published announcements shown on user dashboards"
     }
   }
 }

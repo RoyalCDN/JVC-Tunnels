@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import com.example.R
+import com.example.model.Announcement
 import com.example.model.PublishedSubscription
 import com.example.model.ServerFolder
 import com.example.model.UserProfile
@@ -179,6 +180,37 @@ class AdminRepository(
                     throw error
                 }
         )
+    }
+
+    fun observeAllAnnouncements(): Flow<List<Announcement>> = flow {
+        if (isCloudAdminActive()) {
+            val uid = auth.currentUser?.uid
+            val path = "announcements"
+            emitAll(
+                db.collection(path)
+                    .snapshots()
+                    .map { snap ->
+                        val items = snap.toObjects(Announcement::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            .sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+                        if (!snap.metadata.isFromCache || items.isNotEmpty()) {
+                            runCatching {
+                                dbHelper.localAnnouncementDao().replaceAll(items.map { it.toEntity() })
+                            }
+                        }
+                        items
+                    }
+                    .catch { error ->
+                        val root = unwrapFirestoreError(error)
+                        if (auth.currentUser?.uid == uid) handleFirestoreError(root, OperationType.LIST, path)
+                        throw error
+                    }
+            )
+        } else {
+            emitAll(
+                dbHelper.localAnnouncementDao().observeAllAnnouncements()
+                    .map { list -> list.map { it.toDomain() } }
+            )
+        }
     }
 
     suspend fun saveFolder(folder: ServerFolder): Result<String> {
@@ -385,6 +417,10 @@ class AdminRepository(
             localServers.forEach { srv ->
                 if (saveServer(srv).isSuccess) synced++
             }
+            val localAnnouncements = dbHelper.localAnnouncementDao().observeAllAnnouncements().first().map { it.toDomain() }
+            localAnnouncements.forEach { ann ->
+                saveAnnouncement(ann)
+            }
             Result.success(synced)
         } catch (e: CancellationException) {
             throw e
@@ -511,6 +547,101 @@ class AdminRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveAnnouncement(announcement: Announcement): Result<Unit> {
+        val docId = announcement.id.takeIf { it.isNotBlank() && it.matches(ID_REGEX) }
+            ?: "ann_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+        val priority = if (announcement.priority in listOf("info", "warning", "urgent")) {
+            announcement.priority
+        } else {
+            "info"
+        }
+        val cleanTitle = announcement.title.trim().take(100)
+        val cleanMessage = announcement.message.trim().take(1000)
+        if (cleanTitle.isEmpty() || cleanMessage.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Title and message are required"))
+        }
+
+        val normalized = announcement.copy(
+            id = docId,
+            title = cleanTitle,
+            message = cleanMessage,
+            priority = priority
+        )
+        dbHelper.localAnnouncementDao().upsertAll(listOf(normalized.toEntity()))
+
+        if (!isCloudAdminOrDocAdmin()) {
+            return Result.success(Unit)
+        }
+
+        val path = "announcements/$docId"
+        return try {
+            val ref = db.collection("announcements").document(docId)
+            val exists = ref.get().await().exists()
+            if (!exists) {
+                ref.set(
+                    mapOf(
+                        "title" to cleanTitle,
+                        "message" to cleanMessage,
+                        "priority" to priority,
+                        "enabled" to announcement.enabled,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                ref.update(
+                    mapOf(
+                        "title" to cleanTitle,
+                        "message" to cleanMessage,
+                        "priority" to priority,
+                        "enabled" to announcement.enabled,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleAnnouncementEnabled(announcementId: String, enabled: Boolean): Result<Unit> {
+        dbHelper.localAnnouncementDao().setEnabled(announcementId, enabled)
+        if (!isCloudAdminOrDocAdmin()) return Result.success(Unit)
+
+        val path = "announcements/$announcementId"
+        return try {
+            db.collection("announcements").document(announcementId)
+                .update(mapOf("enabled" to enabled, "updatedAt" to FieldValue.serverTimestamp()))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAnnouncement(announcementId: String): Result<Unit> {
+        dbHelper.localAnnouncementDao().deleteById(announcementId)
+        if (!isCloudAdminOrDocAdmin()) return Result.success(Unit)
+
+        val path = "announcements/$announcementId"
+        return try {
+            db.collection("announcements").document(announcementId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }
