@@ -74,6 +74,7 @@ jobs:
             echo "::error::Failed to write google-services.json"
             exit 1
           fi
+          echo "google-services.json written successfully"
 
       - name: Build Debug APK
         shell: bash
