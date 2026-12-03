@@ -30,6 +30,7 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -253,9 +254,10 @@ class AuthRepository(
         }
     }
 
-    suspend fun signOut(context: Context) {
+    suspend fun signOut(context: Context, sessionManager: AdminSessionManager? = null) {
         val cm = CredentialManager.create(context.findActivity() ?: context)
         withContext(NonCancellable) {
+            sessionManager?.revokeSession("User signed out")
             try {
                 cm.clearCredentialState(ClearCredentialStateRequest())
             } catch (e: Exception) {
@@ -314,18 +316,76 @@ class AuthRepository(
         )
     }
 
-    suspend fun isUserAdmin(userId: String): Boolean {
-        val current = auth.currentUser ?: return false
-        if (current.isEmailVerified && current.email.equals(BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)) {
-            return true
-        }
-        return try {
-            db.collection("admins").document(userId).get().await().exists()
+    suspend fun verifyServerUserRole(
+        userId: String? = auth.currentUser?.uid,
+        forceTokenRefresh: Boolean = false
+    ): UserRole {
+        val current = auth.currentUser ?: return UserRole.USER
+        if (userId != null && current.uid != userId) return UserRole.USER
+
+        val tokenResult = try {
+            current.getIdToken(forceTokenRefresh).await()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.GET, "admins/$userId")
+            Log.w("Auth", "Server token verification failed: ${e.message}")
+            return UserRole.USER
+        }
+
+        val verifiedClaim = tokenResult.claims["email_verified"] as? Boolean ?: current.isEmailVerified
+        val tokenEmail = (tokenResult.claims["email"] as? String) ?: current.email
+        if (verifiedClaim && tokenEmail.equals(BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)) {
+            return UserRole.ADMIN
+        }
+
+        val isServerAdminDoc = try {
+            db.collection("admins").document(current.uid).get(Source.SERVER).await().exists()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, "admins/${current.uid}")
             false
         }
+        return if (isServerAdminDoc) UserRole.ADMIN else UserRole.USER
     }
+
+    suspend fun establishVerifiedSession(
+        sessionManager: AdminSessionManager,
+        forceTokenRefresh: Boolean = false
+    ): UserRole {
+        val current = auth.currentUser
+        if (current == null) {
+            sessionManager.revokeSession("No authenticated Firebase account")
+            return UserRole.USER
+        }
+
+        val role = verifyServerUserRole(current.uid, forceTokenRefresh)
+        if (role != UserRole.ADMIN) {
+            sessionManager.revokeSession("Account ${current.email.orEmpty()} does not hold ADMIN role")
+            return UserRole.USER
+        }
+
+        val tokenResult = runCatching { current.getIdToken(false).await() }.getOrNull()
+        val idToken = tokenResult?.token
+        if (idToken.isNullOrBlank()) {
+            sessionManager.revokeSession("Missing verified server ID token")
+            return UserRole.USER
+        }
+
+        val expiryMillis = tokenResult.expirationTimestamp.takeIf { it > 0L }?.let { ts ->
+            if (ts < 10_000_000_000L) ts * 1000L else ts
+        }
+        sessionManager.issueVerifiedSession(
+            uid = current.uid,
+            email = current.email.orEmpty().ifBlank { BOOTSTRAPPED_ADMIN_EMAIL },
+            idToken = idToken,
+            tokenExpiryMillis = expiryMillis
+        )
+        return UserRole.ADMIN
+    }
+
+    suspend fun isUserAdmin(userId: String): Boolean =
+        verifyServerUserRole(userId = userId, forceTokenRefresh = false) == UserRole.ADMIN
 
     suspend fun updatePreferredLanguage(userId: String, language: String): Result<Unit> {
         val path = "users/$userId"

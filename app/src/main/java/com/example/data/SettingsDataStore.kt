@@ -3,47 +3,77 @@ package com.example.data
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.NavStyle
+import com.example.model.RouteMode
+import com.example.model.ThemeMode
 import com.example.model.VpnSettingsState
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import java.security.MessageDigest
-import java.security.SecureRandom
 import java.util.UUID
-import javax.crypto.SecretKeyFactory
-import javax.crypto.spec.PBEKeySpec
 
 private val Context.jvcSettingsDataStore by preferencesDataStore(name = "jvc_tunnel_settings")
 
 class SettingsDataStore(private val context: Context) {
 
     private object Keys {
+        val THEME_MODE = stringPreferencesKey("theme_mode")
         val LANGUAGE = stringPreferencesKey("language")
+        val NAV_STYLE = stringPreferencesKey("nav_style")
+        val SHOW_PUBLIC_IP = booleanPreferencesKey("show_public_ip")
         val TUN_MODE = booleanPreferencesKey("tun_mode")
+        val LOCAL_SOCKS_PORT = intPreferencesKey("local_socks_port")
+        val LOCAL_HTTP_PORT = intPreferencesKey("local_http_port")
+        val BYPASS_LAN = booleanPreferencesKey("bypass_lan")
+        val IPV6_ENABLED = booleanPreferencesKey("ipv6_enabled")
         val AUTO_ROUTE = booleanPreferencesKey("auto_route")
-        val AUTO_RECONNECT = booleanPreferencesKey("auto_reconnect")
-        val ALLOW_INSECURE_TLS = booleanPreferencesKey("allow_insecure_tls")
         val PRIMARY_DNS = stringPreferencesKey("primary_dns")
         val SECONDARY_DNS = stringPreferencesKey("secondary_dns")
+        val REMOTE_DNS = stringPreferencesKey("remote_dns")
+        val FAKE_DNS = booleanPreferencesKey("fake_dns")
+        val DNS_ROUTING = booleanPreferencesKey("dns_routing")
+        val ROUTE_MODE = stringPreferencesKey("route_mode")
+        val DISALLOWED_APPS = stringSetPreferencesKey("disallowed_apps")
+        val CONNECTION_TIMEOUT_SEC = intPreferencesKey("connection_timeout_sec")
+        val AUTO_RECONNECT = booleanPreferencesKey("auto_reconnect")
+        val NETWORK_MONITORING = booleanPreferencesKey("network_monitoring")
+        val LOG_LEVEL = stringPreferencesKey("log_level")
+        val ALLOW_INSECURE_TLS = booleanPreferencesKey("allow_insecure_tls")
         val PREFERRED_PROTOCOL = stringPreferencesKey("preferred_protocol")
         val SELECTED_SERVER_ID = stringPreferencesKey("selected_server_id")
         val GUEST_MODE = booleanPreferencesKey("guest_mode")
         val DEVICE_ID = stringPreferencesKey("device_id")
-        val ADMIN_EMAIL = stringPreferencesKey("admin_email")
-        val ADMIN_PASSWORD_HASH = stringPreferencesKey("admin_password_hash")
     }
 
     val settingsFlow: Flow<VpnSettingsState> = context.jvcSettingsDataStore.data.map { prefs ->
         VpnSettingsState(
+            themeMode = prefs[Keys.THEME_MODE] ?: ThemeMode.SYSTEM.key,
             language = prefs[Keys.LANGUAGE] ?: "en",
+            navStyle = prefs[Keys.NAV_STYLE] ?: NavStyle.CURVE.key,
+            deviceId = prefs[Keys.DEVICE_ID].orEmpty(),
+            showPublicIp = prefs[Keys.SHOW_PUBLIC_IP] ?: false,
             tunModeEnabled = prefs[Keys.TUN_MODE] ?: true,
+            localSocksPort = (prefs[Keys.LOCAL_SOCKS_PORT] ?: 10808).coerceIn(1024, 65534),
+            localHttpPort = (prefs[Keys.LOCAL_HTTP_PORT] ?: 10809).coerceIn(1025, 65535),
+            bypassLan = prefs[Keys.BYPASS_LAN] ?: true,
+            ipv6Enabled = prefs[Keys.IPV6_ENABLED] ?: true,
             autoRouteEnabled = prefs[Keys.AUTO_ROUTE] ?: true,
-            autoReconnectEnabled = prefs[Keys.AUTO_RECONNECT] ?: true,
-            allowInsecureTls = prefs[Keys.ALLOW_INSECURE_TLS] ?: false,
             primaryDns = prefs[Keys.PRIMARY_DNS] ?: "1.1.1.1",
             secondaryDns = prefs[Keys.SECONDARY_DNS] ?: "8.8.8.8",
+            remoteDns = prefs[Keys.REMOTE_DNS] ?: "tcp://1.1.1.1",
+            fakeDnsEnabled = prefs[Keys.FAKE_DNS] ?: false,
+            dnsRoutingEnabled = prefs[Keys.DNS_ROUTING] ?: true,
+            routeMode = prefs[Keys.ROUTE_MODE] ?: RouteMode.RULE.key,
+            disallowedApps = prefs[Keys.DISALLOWED_APPS] ?: emptySet(),
+            connectionTimeoutSec = (prefs[Keys.CONNECTION_TIMEOUT_SEC] ?: 6).coerceIn(3, 30),
+            autoReconnectEnabled = prefs[Keys.AUTO_RECONNECT] ?: true,
+            networkMonitoringEnabled = prefs[Keys.NETWORK_MONITORING] ?: true,
+            logLevel = prefs[Keys.LOG_LEVEL] ?: "warning",
+            allowInsecureTls = prefs[Keys.ALLOW_INSECURE_TLS] ?: false,
             preferredProtocol = prefs[Keys.PREFERRED_PROTOCOL] ?: "AUTO",
             selectedServerId = prefs[Keys.SELECTED_SERVER_ID]
         )
@@ -51,20 +81,6 @@ class SettingsDataStore(private val context: Context) {
 
     val guestModeFlow: Flow<Boolean> = context.jvcSettingsDataStore.data.map { prefs ->
         prefs[Keys.GUEST_MODE] ?: false
-    }
-
-    private fun configuredBuildAdminPasswordOrNull(): String? {
-        val raw = runCatching { com.example.BuildConfig.ADMIN_PANEL_PASSWORD }.getOrNull()?.trim().orEmpty()
-        return raw.takeIf { it.isNotEmpty() && it != PLACEHOLDER_ADMIN_PASSWORD }
-    }
-
-    val hasLocalAdminAccountFlow: Flow<Boolean> = context.jvcSettingsDataStore.data.map { prefs ->
-        val hasStored = !prefs[Keys.ADMIN_EMAIL].isNullOrBlank() && !prefs[Keys.ADMIN_PASSWORD_HASH].isNullOrBlank()
-        hasStored || configuredBuildAdminPasswordOrNull() != null
-    }
-
-    val localAdminEmailFlow: Flow<String?> = context.jvcSettingsDataStore.data.map { prefs ->
-        prefs[Keys.ADMIN_EMAIL] ?: AuthRepository.BOOTSTRAPPED_ADMIN_EMAIL
     }
 
     suspend fun setGuestMode(enabled: Boolean) {
@@ -81,12 +97,41 @@ class SettingsDataStore(private val context: Context) {
         return generated
     }
 
+    suspend fun setThemeMode(mode: ThemeMode) {
+        context.jvcSettingsDataStore.edit { it[Keys.THEME_MODE] = mode.key }
+    }
+
     suspend fun setLanguage(language: String) {
         context.jvcSettingsDataStore.edit { it[Keys.LANGUAGE] = language }
     }
 
+    suspend fun setNavStyle(style: NavStyle) {
+        context.jvcSettingsDataStore.edit { it[Keys.NAV_STYLE] = style.key }
+    }
+
+    suspend fun setShowPublicIp(enabled: Boolean) {
+        context.jvcSettingsDataStore.edit { it[Keys.SHOW_PUBLIC_IP] = enabled }
+    }
+
     suspend fun setTunMode(enabled: Boolean) {
         context.jvcSettingsDataStore.edit { it[Keys.TUN_MODE] = enabled }
+    }
+
+    suspend fun setLocalPorts(socksPort: Int, httpPort: Int) {
+        val cleanSocks = socksPort.coerceIn(1024, 65534)
+        val cleanHttp = httpPort.coerceIn(1024, 65535).let { if (it == cleanSocks) cleanSocks + 1 else it }
+        context.jvcSettingsDataStore.edit {
+            it[Keys.LOCAL_SOCKS_PORT] = cleanSocks
+            it[Keys.LOCAL_HTTP_PORT] = cleanHttp
+        }
+    }
+
+    suspend fun setBypassLan(enabled: Boolean) {
+        context.jvcSettingsDataStore.edit { it[Keys.BYPASS_LAN] = enabled }
+    }
+
+    suspend fun setIpv6Enabled(enabled: Boolean) {
+        context.jvcSettingsDataStore.edit { it[Keys.IPV6_ENABLED] = enabled }
     }
 
     suspend fun setAutoRoute(enabled: Boolean) {
@@ -95,6 +140,19 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setAutoReconnect(enabled: Boolean) {
         context.jvcSettingsDataStore.edit { it[Keys.AUTO_RECONNECT] = enabled }
+    }
+
+    suspend fun setNetworkMonitoring(enabled: Boolean) {
+        context.jvcSettingsDataStore.edit { it[Keys.NETWORK_MONITORING] = enabled }
+    }
+
+    suspend fun setConnectionTimeoutSec(seconds: Int) {
+        context.jvcSettingsDataStore.edit { it[Keys.CONNECTION_TIMEOUT_SEC] = seconds.coerceIn(3, 30) }
+    }
+
+    suspend fun setLogLevel(level: String) {
+        val clean = level.lowercase().takeIf { it in setOf("none", "error", "warning", "info", "debug") } ?: "warning"
+        context.jvcSettingsDataStore.edit { it[Keys.LOG_LEVEL] = clean }
     }
 
     suspend fun setAllowInsecureTls(enabled: Boolean) {
@@ -108,6 +166,35 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
+    suspend fun setRemoteDns(remoteDns: String) {
+        context.jvcSettingsDataStore.edit {
+            it[Keys.REMOTE_DNS] = remoteDns.trim().ifEmpty { "tcp://1.1.1.1" }
+        }
+    }
+
+    suspend fun setFakeDns(enabled: Boolean) {
+        context.jvcSettingsDataStore.edit { it[Keys.FAKE_DNS] = enabled }
+    }
+
+    suspend fun setDnsRouting(enabled: Boolean) {
+        context.jvcSettingsDataStore.edit { it[Keys.DNS_ROUTING] = enabled }
+    }
+
+    suspend fun setRouteMode(mode: RouteMode) {
+        context.jvcSettingsDataStore.edit { it[Keys.ROUTE_MODE] = mode.key }
+    }
+
+    suspend fun toggleDisallowedApp(packageName: String) {
+        context.jvcSettingsDataStore.edit { prefs ->
+            val current = prefs[Keys.DISALLOWED_APPS] ?: emptySet()
+            prefs[Keys.DISALLOWED_APPS] = if (packageName in current) current - packageName else current + packageName
+        }
+    }
+
+    suspend fun setDisallowedApps(packages: Set<String>) {
+        context.jvcSettingsDataStore.edit { it[Keys.DISALLOWED_APPS] = packages }
+    }
+
     suspend fun setPreferredProtocol(protocol: String) {
         context.jvcSettingsDataStore.edit { it[Keys.PREFERRED_PROTOCOL] = protocol }
     }
@@ -117,84 +204,5 @@ class SettingsDataStore(private val context: Context) {
             if (serverId == null) it.remove(Keys.SELECTED_SERVER_ID)
             else it[Keys.SELECTED_SERVER_ID] = serverId
         }
-    }
-
-    suspend fun registerInitialLocalAdmin(email: String, password: String): Result<Unit> {
-        val cleanEmail = email.trim().lowercase()
-        val allowedAdminEmail = AuthRepository.BOOTSTRAPPED_ADMIN_EMAIL.trim().lowercase()
-        if (cleanEmail != allowedAdminEmail) {
-            return Result.failure(
-                IllegalArgumentException("Only authorized Admin Gmail ($allowedAdminEmail) is allowed.")
-            )
-        }
-        if (password.length < 6) {
-            return Result.failure(IllegalArgumentException("Password must be at least 6 characters"))
-        }
-        val current = context.jvcSettingsDataStore.data.first()
-        if (!current[Keys.ADMIN_EMAIL].isNullOrBlank() && !current[Keys.ADMIN_PASSWORD_HASH].isNullOrBlank()) {
-            return Result.failure(IllegalStateException("Admin account is already registered. Please sign in."))
-        }
-        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-        val hash = pbkdf2(password, salt)
-        val encoded = "${salt.toHex()}:${hash.toHex()}"
-        context.jvcSettingsDataStore.edit { prefs ->
-            prefs[Keys.ADMIN_EMAIL] = allowedAdminEmail
-            prefs[Keys.ADMIN_PASSWORD_HASH] = encoded
-        }
-        return Result.success(Unit)
-    }
-
-    suspend fun verifyLocalAdmin(email: String, password: String): Boolean {
-        val cleanEmail = email.trim().lowercase()
-        val allowedAdminEmail = AuthRepository.BOOTSTRAPPED_ADMIN_EMAIL.trim().lowercase()
-
-        val prefs = context.jvcSettingsDataStore.data.first()
-        val expectedEmail = (prefs[Keys.ADMIN_EMAIL]?.trim()?.lowercase() ?: allowedAdminEmail)
-        val emailMatches = MessageDigest.isEqual(
-            cleanEmail.toByteArray(Charsets.UTF_8),
-            expectedEmail.toByteArray(Charsets.UTF_8)
-        ) && MessageDigest.isEqual(
-            cleanEmail.toByteArray(Charsets.UTF_8),
-            allowedAdminEmail.toByteArray(Charsets.UTF_8)
-        )
-        if (!emailMatches) return false
-
-        val configuredSecret = configuredBuildAdminPasswordOrNull()
-        if (configuredSecret != null && MessageDigest.isEqual(
-                password.toByteArray(Charsets.UTF_8),
-                configuredSecret.toByteArray(Charsets.UTF_8)
-            )
-        ) {
-            return true
-        }
-
-        val storedEncoded = prefs[Keys.ADMIN_PASSWORD_HASH] ?: return false
-        val parts = storedEncoded.split(':')
-        if (parts.size != 2) return false
-        val salt = parts[0].fromHex() ?: return false
-        val expectedHash = parts[1].fromHex() ?: return false
-        val actualHash = pbkdf2(password, salt)
-        return MessageDigest.isEqual(actualHash, expectedHash)
-    }
-
-    private fun pbkdf2(password: String, salt: ByteArray): ByteArray {
-        val spec = PBEKeySpec(password.toCharArray(), salt, PBKDF2_ITERATIONS, 256)
-        return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
-    }
-
-    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
-
-    private fun String.fromHex(): ByteArray? {
-        if (length % 2 != 0) return null
-        return runCatching {
-            ByteArray(length / 2) { i ->
-                substring(i * 2, i * 2 + 2).toInt(16).toByte()
-            }
-        }.getOrNull()
-    }
-
-    companion object {
-        private const val PBKDF2_ITERATIONS = 120_000
-        private const val PLACEHOLDER_ADMIN_PASSWORD = "CHANGE_ME_ADMIN_PASSWORD"
     }
 }

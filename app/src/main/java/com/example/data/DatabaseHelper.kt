@@ -52,6 +52,9 @@ data class CachedServerEntity(
     val sni: String?,
     val publicKey: String?,
     val shortId: String?,
+    val flow: String?,
+    val method: String?,
+    val headerType: String?,
     val tier: String,
     val enabled: Boolean,
     val favorite: Boolean,
@@ -78,7 +81,10 @@ data class LocalSubscriptionEntity(
     val autoUpdate: Boolean,
     val autoUpdateHours: Long,
     val serverCount: Long,
-    val updatedAtMillis: Long
+    val updatedAtMillis: Long,
+    val expiresAtMillis: Long? = null,
+    val usedBytes: Long? = null,
+    val totalBytes: Long? = null
 )
 
 @Entity(tableName = "local_history")
@@ -151,6 +157,9 @@ interface CachedServerDao {
 
     @Query("DELETE FROM cached_servers WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM cached_servers WHERE id LIKE :idPrefix || '%'")
+    suspend fun deleteByIdPrefix(idPrefix: String)
 
     @Query("DELETE FROM cached_servers WHERE sourceType = 'PUBLISHED'")
     suspend fun clearPublishedServers()
@@ -249,7 +258,7 @@ interface LocalAnnouncementDao {
         LocalHistoryEntity::class,
         LocalAnnouncementEntity::class
     ],
-    version = 3,
+    version = 5,
     exportSchema = false
 )
 abstract class DatabaseHelper : RoomDatabase() {
@@ -306,6 +315,9 @@ fun CachedServerEntity.toDomain(): VpnServerConfig = VpnServerConfig(
     sni = sni,
     publicKey = publicKey,
     shortId = shortId,
+    flow = flow,
+    method = method,
+    headerType = headerType,
     tier = tier,
     enabled = enabled,
     favorite = favorite,
@@ -332,6 +344,9 @@ fun VpnServerConfig.toCachedEntity(ownerUid: String): CachedServerEntity = Cache
     sni = sni,
     publicKey = publicKey,
     shortId = shortId,
+    flow = flow,
+    method = method,
+    headerType = headerType,
     tier = tier,
     enabled = enabled,
     favorite = favorite,
@@ -364,6 +379,9 @@ fun LocalSubscriptionEntity.toDomain(): UserSubscription = UserSubscription(
     autoUpdate = autoUpdate,
     autoUpdateHours = autoUpdateHours,
     serverCount = serverCount,
+    expiresAtMillis = expiresAtMillis,
+    usedBytes = usedBytes,
+    totalBytes = totalBytes,
     updatedAt = Timestamp(Date(updatedAtMillis))
 )
 

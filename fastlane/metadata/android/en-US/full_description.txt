@@ -1,0 +1,10 @@
+JVC Tunnel is a modern Android VPN client powered by Xray-core (AndroidLibXrayLite) and hev-socks5-tunnel, designed with full Khmer and English bilingual support.
+
+Key Features:
+* Multi-protocol support: VLESS, VMess, Trojan, and Shadowsocks
+* Advanced transports: TCP (with HTTP header payload), WebSocket, gRPC, HTTPUpgrade, and XHTTP
+* Security layers: TLS, uTLS, and REALITY (with xtls-rprx-vision flow)
+* Instant VPN entry without requiring a Google account
+* Import from Clipboard, QR Code scanner, local config files, Subscription URLs, or manual entry
+* Live traffic speed telemetry, real-time server ping checks, and connection logs
+* Cloud-synced server folders and admin announcements

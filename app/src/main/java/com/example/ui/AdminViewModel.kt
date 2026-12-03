@@ -9,6 +9,7 @@ import com.example.model.Announcement
 import com.example.model.ConfigSourceType
 import com.example.model.PublishedSubscription
 import com.example.model.ServerFolder
+import com.example.model.UserProfile
 import com.example.model.VpnServerConfig
 import com.example.vpn.ConfigurationParser
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -61,6 +62,13 @@ class AdminViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val users: StateFlow<List<UserProfile>> = isCloudSyncActive
+        .flatMapLatest {
+            adminRepository.observeAllUsers()
+                .catch { error -> unwrapFirestoreError(error); emit(emptyList()) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
@@ -69,14 +77,18 @@ class AdminViewModel(
 
     init {
         viewModelScope.launch {
-            adminRepository.ensureDefaultFoldersExist()
+            if (adminRepository.isCloudAdminActive()) {
+                adminRepository.ensureDefaultFoldersExist()
+            }
         }
     }
+
+    fun isAuthorizedAdmin(): Boolean = adminRepository.isCloudAdminActive()
 
     private fun cloudSuffix(): String = if (isCloudSyncActive.value) {
         " • Synced to all app users"
     } else {
-        " (Saved locally — tap Connect Cloud Sync to push to all users)"
+        " (HTTP 403 Forbidden: Admin verification required)"
     }
 
     fun syncLocalToCloud() {
@@ -125,7 +137,7 @@ class AdminViewModel(
             )
             if (parsed.isEmpty()) {
                 _isBusy.value = false
-                _statusMessage.value = "No valid VLESS or VMess nodes found in pasted text."
+                _statusMessage.value = "No valid VLESS, VMess, Trojan, or Shadowsocks nodes found in pasted text."
                 return@launch
             }
             adminRepository.importSystemServers(parsed, folderId, carrierGroup, tier)
@@ -150,7 +162,7 @@ class AdminViewModel(
             val fetched = subscriptionManager.fetchAndParseSubscription(url, folderId)
             fetched.onSuccess { configs ->
                 if (configs.isEmpty()) {
-                    _statusMessage.value = "Subscription returned 0 valid VLESS/VMess servers."
+                    _statusMessage.value = "Subscription returned 0 valid VPN servers."
                 } else {
                     adminRepository.importSystemServers(configs, folderId, carrierGroup, tier)
                         .onSuccess { count ->
@@ -214,6 +226,14 @@ class AdminViewModel(
             adminRepository.deleteAnnouncement(announcementId)
                 .onSuccess { _statusMessage.value = "Announcement removed${cloudSuffix()}" }
                 .onFailure { _statusMessage.value = it.localizedMessage ?: "Failed to delete announcement" }
+        }
+    }
+
+    fun updateUserAccess(targetUserId: String, planTier: String, accountStatus: String) {
+        viewModelScope.launch {
+            adminRepository.updateUserAccess(targetUserId, planTier, accountStatus, null)
+                .onSuccess { _statusMessage.value = "Updated user access ($planTier / $accountStatus)" }
+                .onFailure { _statusMessage.value = it.localizedMessage ?: "Failed to update user" }
         }
     }
 

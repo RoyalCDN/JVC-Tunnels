@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.History
@@ -55,20 +56,8 @@ import androidx.compose.ui.unit.sp
 import com.example.model.ConnectionSession
 import com.example.model.LogLevel
 import com.example.model.VpnLogItem
-import com.example.ui.theme.EmeraldDeep
-import com.example.ui.theme.EmeraldPrimary
-import com.example.ui.theme.ErrorBg
-import com.example.ui.theme.ErrorCrimson
-import com.example.ui.theme.MintCard
-import com.example.ui.theme.MintContainer
-import com.example.ui.theme.MintSurface
+import com.example.ui.theme.LocalJvcColors
 import com.example.ui.theme.MonoFontFamily
-import com.example.ui.theme.PureWhite
-import com.example.ui.theme.SoftBorder
-import com.example.ui.theme.StatusAmber
-import com.example.ui.theme.StatusAmberBg
-import com.example.ui.theme.TextDark
-import com.example.ui.theme.TextMuted
 import com.example.vpn.VPNManager
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -80,9 +69,12 @@ fun LogScreen(
     history: List<ConnectionSession>,
     strings: AppStrings,
     onClearLogs: () -> Unit,
-    onShowMessage: (String) -> Unit
+    onShowMessage: (String) -> Unit,
+    onClose: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    val extra = LocalJvcColors.current
     var tabIndex by remember { mutableIntStateOf(0) }
     var levelFilter by remember { mutableStateOf<LogLevel?>(null) }
     val timeFormatter = remember { SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault()) }
@@ -94,7 +86,7 @@ fun LogScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MintSurface)
+            .background(colors.background)
             .widthIn(max = 680.dp)
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
@@ -103,12 +95,20 @@ fun LogScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = strings.logsTitle,
-                style = MaterialTheme.typography.headlineMedium,
-                color = TextDark
-            )
-            Row {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                if (onClose != null) {
+                    IconButton(onClick = onClose, modifier = Modifier.testTag("close_diagnostics_btn")) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = colors.onBackground)
+                    }
+                }
+                Text(
+                    text = strings.logsTitle,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.onBackground
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
                     onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -120,23 +120,23 @@ fun LogScreen(
                     },
                     modifier = Modifier.testTag("copy_logs_button")
                 ) {
-                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy logs", tint = EmeraldPrimary)
+                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy logs", tint = colors.primary)
                 }
                 OutlinedButton(
                     onClick = onClearLogs,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.testTag("clear_logs_button")
                 ) {
-                    Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = ErrorCrimson, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(strings.clearLogs, color = ErrorCrimson)
+                    Text(strings.clearLogs, color = colors.error)
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        TabRow(selectedTabIndex = tabIndex, containerColor = PureWhite) {
+        TabRow(selectedTabIndex = tabIndex, containerColor = colors.surface) {
             Tab(
                 selected = tabIndex == 0,
                 onClick = { tabIndex = 0 },
@@ -181,7 +181,7 @@ fun LogScreen(
                     Text(
                         text = strings.noLogsYet,
                         style = MaterialTheme.typography.bodyLarge,
-                        color = TextMuted
+                        color = colors.onSurfaceVariant
                     )
                 }
             } else {
@@ -192,15 +192,15 @@ fun LogScreen(
                 ) {
                     items(filteredLogs, key = { "${it.id}_${it.timestampMillis}" }) { item ->
                         val (bg, fg) = when (item.level) {
-                            LogLevel.SUCCESS -> MintContainer to EmeraldDeep
-                            LogLevel.WARNING -> StatusAmberBg to StatusAmber
-                            LogLevel.ERROR -> ErrorBg to ErrorCrimson
-                            LogLevel.INFO -> MintCard to TextDark
+                            LogLevel.SUCCESS -> extra.successBg to extra.success
+                            LogLevel.WARNING -> extra.warningBg to extra.warning
+                            LogLevel.ERROR -> colors.errorContainer to colors.error
+                            LogLevel.INFO -> extra.surfaceElevated to colors.onSurface
                         }
                         Card(
                             shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = PureWhite),
-                            border = BorderStroke(1.dp, SoftBorder)
+                            colors = CardDefaults.cardColors(containerColor = colors.surface),
+                            border = BorderStroke(1.dp, extra.cardBorder)
                         ) {
                             Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
                                 Row(
@@ -220,14 +220,14 @@ fun LogScreen(
                                         text = item.tag,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = EmeraldPrimary
+                                        color = colors.primary
                                     )
                                     Spacer(Modifier.weight(1f))
                                     Text(
                                         text = timeFormatter.format(Date(item.timestampMillis)),
                                         fontFamily = MonoFontFamily,
                                         fontSize = 11.sp,
-                                        color = TextMuted
+                                        color = colors.onSurfaceVariant
                                     )
                                 }
                                 Spacer(Modifier.height(4.dp))
@@ -235,7 +235,7 @@ fun LogScreen(
                                     text = item.message,
                                     fontFamily = MonoFontFamily,
                                     fontSize = 12.sp,
-                                    color = TextDark
+                                    color = colors.onSurface
                                 )
                             }
                         }
@@ -245,7 +245,7 @@ fun LogScreen(
         } else {
             if (history.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("No recorded VPN sessions yet.", style = MaterialTheme.typography.bodyLarge, color = TextMuted)
+                    Text("No recorded VPN sessions yet.", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
                 }
             } else {
                 LazyColumn(
@@ -256,21 +256,21 @@ fun LogScreen(
                     items(history, key = { it.id }) { sess ->
                         Card(
                             shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = PureWhite),
-                            border = BorderStroke(1.dp, SoftBorder)
+                            colors = CardDefaults.cardColors(containerColor = colors.surface),
+                            border = BorderStroke(1.dp, extra.cardBorder)
                         ) {
                             Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(sess.serverName, fontWeight = FontWeight.Bold, color = TextDark, modifier = Modifier.weight(1f))
+                                    Text(sess.serverName, fontWeight = FontWeight.Bold, color = colors.onSurface, modifier = Modifier.weight(1f))
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
-                                        color = if (sess.status == "ERROR") ErrorBg else MintContainer
+                                        color = if (sess.status == "ERROR") colors.errorContainer else extra.successBg
                                     ) {
                                         Text(
                                             text = sess.status,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (sess.status == "ERROR") ErrorCrimson else EmeraldDeep,
+                                            color = if (sess.status == "ERROR") colors.error else extra.success,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                         )
                                     }
@@ -280,10 +280,10 @@ fun LogScreen(
                                     text = "${sess.protocol} • ${VPNManager.formatDuration(sess.durationSeconds)} • ↓ ${VPNManager.formatBytes(sess.rxBytes)} / ↑ ${VPNManager.formatBytes(sess.txBytes)}",
                                     fontFamily = MonoFontFamily,
                                     fontSize = 12.sp,
-                                    color = TextMuted
+                                    color = colors.onSurfaceVariant
                                 )
                                 if (!sess.errorMessage.isNullOrBlank()) {
-                                    Text(sess.errorMessage, fontSize = 12.sp, color = ErrorCrimson)
+                                    Text(sess.errorMessage, fontSize = 12.sp, color = colors.error)
                                 }
                             }
                         }

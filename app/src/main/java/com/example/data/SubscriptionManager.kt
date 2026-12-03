@@ -43,10 +43,23 @@ class SubscriptionManager(
     private fun isCloudSessionFor(userId: String): Boolean =
         userId != ServerRepository.GUEST_USER_ID && auth.currentUser?.uid == userId
 
+    data class SubscriptionFetchResult(
+        val configs: List<VpnServerConfig>,
+        val expiresAtMillis: Long? = null,
+        val usedBytes: Long? = null,
+        val totalBytes: Long? = null
+    )
+
     suspend fun fetchAndParseSubscription(
         url: String,
         carrierGroup: String = "Other"
-    ): Result<List<VpnServerConfig>> = withContext(Dispatchers.IO) {
+    ): Result<List<VpnServerConfig>> =
+        fetchSubscriptionDetails(url, carrierGroup).map { it.configs }
+
+    suspend fun fetchSubscriptionDetails(
+        url: String,
+        carrierGroup: String = "Other"
+    ): Result<SubscriptionFetchResult> = withContext(Dispatchers.IO) {
         try {
             val cleanUrl = url.trim()
             require(cleanUrl.startsWith("https://", ignoreCase = true) || cleanUrl.startsWith("http://", ignoreCase = true)) {
@@ -54,12 +67,15 @@ class SubscriptionManager(
             }
             val req = Request.Builder()
                 .url(cleanUrl)
-                .header("User-Agent", "JVC-Tunnel-Android/1.0")
+                .header("User-Agent", "JVC-Tunnel-Android/2.0 (v2box)")
                 .build()
+            var userInfoHeader: String? = null
             val body = httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     return@withContext Result.failure(IllegalStateException("HTTP ${resp.code} while fetching subscription"))
                 }
+                userInfoHeader = resp.header("Subscription-Userinfo")
+                    ?: resp.header("subscription-userinfo")
                 resp.body?.string().orEmpty()
             }
             val configs = ConfigurationParser.parseBatch(
@@ -69,15 +85,39 @@ class SubscriptionManager(
                 defaultFolderId = carrierGroup.lowercase().replace(" ", "_")
             )
             if (configs.isEmpty()) {
-                Result.failure(IllegalStateException("No valid VLESS or VMess nodes found in subscription"))
+                Result.failure(IllegalStateException("No valid server nodes found in subscription"))
             } else {
-                Result.success(configs)
+                val (expiresAt, used, total) = parseUserInfoHeader(userInfoHeader)
+                Result.success(
+                    SubscriptionFetchResult(
+                        configs = configs,
+                        expiresAtMillis = expiresAt,
+                        usedBytes = used,
+                        totalBytes = total
+                    )
+                )
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    private fun parseUserInfoHeader(raw: String?): Triple<Long?, Long?, Long?> {
+        if (raw.isNullOrBlank()) return Triple(null, null, null)
+        val pairs = raw.split(';', ',').mapNotNull { part ->
+            val idx = part.indexOf('=')
+            if (idx <= 0) null
+            else part.substring(0, idx).trim().lowercase() to part.substring(idx + 1).trim().toLongOrNull()
+        }.toMap()
+        val upload = pairs["upload"] ?: 0L
+        val download = pairs["download"] ?: 0L
+        val used = if (pairs.containsKey("upload") || pairs.containsKey("download")) (upload + download).coerceAtLeast(0L) else null
+        val total = pairs["total"]?.takeIf { it > 0L }
+        val expireSec = pairs["expire"]?.takeIf { it > 0L }
+        val expireMillis = expireSec?.let { if (it < 10_000_000_000L) it * 1000L else it }
+        return Triple(expireMillis, used, total)
     }
 
     suspend fun addAndSyncSubscription(
@@ -91,7 +131,8 @@ class SubscriptionManager(
         val subId = "sub_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val path = "users/$userId/subscriptions/$subId"
         return try {
-            val parsed = fetchAndParseSubscription(url, carrierGroup).getOrElse { return Result.failure(it) }
+            val details = fetchSubscriptionDetails(url, carrierGroup).getOrElse { return Result.failure(it) }
+            val parsed = details.configs
 
             parsed.forEachIndexed { index, cfg ->
                 val deterministicId = "${subId}_n$index"
@@ -108,7 +149,7 @@ class SubscriptionManager(
 
             if (isCloudSessionFor(userId)) {
                 val uid = auth.currentUser?.uid ?: error("Not signed in")
-                val payload = mapOf(
+                val payload = mutableMapOf<String, Any>(
                     "userId" to uid,
                     "name" to name.trim().take(80),
                     "url" to url.trim().take(512),
@@ -119,6 +160,9 @@ class SubscriptionManager(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
+                details.expiresAtMillis?.let { payload["expiresAtMillis"] = it }
+                details.usedBytes?.let { payload["usedBytes"] = it }
+                details.totalBytes?.let { payload["totalBytes"] = it }
                 db.collection("users").document(userId).collection("subscriptions").document(subId)
                     .set(payload).await()
             } else {
@@ -132,7 +176,10 @@ class SubscriptionManager(
                         autoUpdate = autoUpdate,
                         autoUpdateHours = autoUpdateHours.coerceIn(1L, 720L),
                         serverCount = parsed.size.toLong(),
-                        updatedAtMillis = System.currentTimeMillis()
+                        updatedAtMillis = System.currentTimeMillis(),
+                        expiresAtMillis = details.expiresAtMillis,
+                        usedBytes = details.usedBytes,
+                        totalBytes = details.totalBytes
                     )
                 )
             }
@@ -148,8 +195,12 @@ class SubscriptionManager(
     suspend fun updateSubscription(userId: String, subscription: UserSubscription): Result<Int> {
         val path = "users/$userId/subscriptions/${subscription.id}"
         return try {
-            val parsed = fetchAndParseSubscription(subscription.url, subscription.carrierGroup)
+            val details = fetchSubscriptionDetails(subscription.url, subscription.carrierGroup)
                 .getOrElse { return Result.failure(it) }
+            val parsed = details.configs
+
+            // Remove stale nodes from previous sync before inserting updated ones
+            dbHelper.cachedServerDao().deleteByIdPrefix("${subscription.id}_n")
 
             parsed.forEachIndexed { index, cfg ->
                 val deterministicId = "${subscription.id}_n$index"
@@ -165,18 +216,20 @@ class SubscriptionManager(
             }
 
             if (isCloudSessionFor(userId)) {
+                val payload = mutableMapOf<String, Any>(
+                    "name" to subscription.name.take(80),
+                    "url" to subscription.url.take(512),
+                    "carrierGroup" to subscription.carrierGroup.take(40),
+                    "autoUpdate" to subscription.autoUpdate,
+                    "autoUpdateHours" to subscription.autoUpdateHours.coerceIn(1L, 720L),
+                    "serverCount" to parsed.size.toLong(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                details.expiresAtMillis?.let { payload["expiresAtMillis"] = it }
+                details.usedBytes?.let { payload["usedBytes"] = it }
+                details.totalBytes?.let { payload["totalBytes"] = it }
                 db.collection("users").document(userId).collection("subscriptions").document(subscription.id)
-                    .update(
-                        mapOf(
-                            "name" to subscription.name.take(80),
-                            "url" to subscription.url.take(512),
-                            "carrierGroup" to subscription.carrierGroup.take(40),
-                            "autoUpdate" to subscription.autoUpdate,
-                            "autoUpdateHours" to subscription.autoUpdateHours.coerceIn(1L, 720L),
-                            "serverCount" to parsed.size.toLong(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
+                    .update(payload).await()
             } else {
                 dbHelper.localSubscriptionDao().upsert(
                     LocalSubscriptionEntity(
@@ -188,7 +241,10 @@ class SubscriptionManager(
                         autoUpdate = subscription.autoUpdate,
                         autoUpdateHours = subscription.autoUpdateHours.coerceIn(1L, 720L),
                         serverCount = parsed.size.toLong(),
-                        updatedAtMillis = System.currentTimeMillis()
+                        updatedAtMillis = System.currentTimeMillis(),
+                        expiresAtMillis = details.expiresAtMillis ?: subscription.expiresAtMillis,
+                        usedBytes = details.usedBytes ?: subscription.usedBytes,
+                        totalBytes = details.totalBytes ?: subscription.totalBytes
                     )
                 )
             }
@@ -201,9 +257,29 @@ class SubscriptionManager(
         }
     }
 
+    suspend fun autoRefreshDueSubscriptions(
+        userId: String,
+        subscriptions: List<UserSubscription>
+    ): Int {
+        val now = System.currentTimeMillis()
+        var refreshedCount = 0
+        for (sub in subscriptions) {
+            if (!sub.autoUpdate) continue
+            val lastUpdated = sub.updatedAt?.toDate()?.time ?: 0L
+            val intervalMs = sub.autoUpdateHours.coerceIn(1L, 720L) * 3_600_000L
+            if (now - lastUpdated >= intervalMs) {
+                if (updateSubscription(userId, sub).isSuccess) {
+                    refreshedCount++
+                }
+            }
+        }
+        return refreshedCount
+    }
+
     suspend fun deleteSubscription(userId: String, subId: String): Result<Unit> {
         val path = "users/$userId/subscriptions/$subId"
         return try {
+            dbHelper.cachedServerDao().deleteByIdPrefix("${subId}_n")
             if (isCloudSessionFor(userId)) {
                 db.collection("users").document(userId).collection("subscriptions").document(subId)
                     .delete().await()

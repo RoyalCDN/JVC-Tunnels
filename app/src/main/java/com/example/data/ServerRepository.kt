@@ -327,13 +327,16 @@ class ServerRepository(
                     "protocol" to config.protocolEnum.name,
                     "transport" to config.transportEnum.name,
                     "security" to config.securityEnum.name,
-                    "uuid" to config.uuid.take(64),
+                    "uuid" to config.uuid.take(128),
                     "alterId" to config.alterId.coerceIn(0L, 64L),
                     "wsPath" to config.wsPath?.take(200),
                     "wsHost" to config.wsHost?.take(255),
                     "sni" to config.sni?.take(255),
                     "publicKey" to config.publicKey?.take(128),
                     "shortId" to config.shortId?.take(32),
+                    "flow" to config.flow?.take(64),
+                    "method" to config.method?.take(64),
+                    "headerType" to config.headerType?.take(32),
                     "favorite" to config.favorite,
                     "sourceType" to (if (config.sourceType == "PUBLISHED") "MANUAL" else config.sourceType),
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -351,7 +354,7 @@ class ServerRepository(
                     "protocol" to config.protocolEnum.name,
                     "transport" to config.transportEnum.name,
                     "security" to config.securityEnum.name,
-                    "uuid" to config.uuid.take(64),
+                    "uuid" to config.uuid.take(128),
                     "alterId" to config.alterId.coerceIn(0L, 64L),
                     "favorite" to config.favorite,
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -361,6 +364,9 @@ class ServerRepository(
                 config.sni?.let { updatePayload["sni"] = it.take(255) }
                 config.publicKey?.let { updatePayload["publicKey"] = it.take(128) }
                 config.shortId?.let { updatePayload["shortId"] = it.take(32) }
+                config.flow?.let { updatePayload["flow"] = it.take(64) }
+                config.method?.let { updatePayload["method"] = it.take(64) }
+                config.headerType?.let { updatePayload["headerType"] = it.take(32) }
                 docRef.update(updatePayload).await()
             }
             dbHelper.cachedServerDao().upsertAll(listOf(config.copy(id = docId, userId = uid).toCachedEntity(uid)))

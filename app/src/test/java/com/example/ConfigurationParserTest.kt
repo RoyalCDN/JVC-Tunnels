@@ -82,5 +82,163 @@ class ConfigurationParserTest {
             publicKey = null
         )
         assertNull(ok)
+
+        val trojanErr = ConfigurationParser.validateManualConfig(
+            name = "Trojan",
+            host = "example.com",
+            portText = "443",
+            uuid = "",
+            security = VpnSecurity.TLS,
+            publicKey = null,
+            protocol = VpnProtocol.TROJAN
+        )
+        assertNotNull(trojanErr)
+
+        val trojanOk = ConfigurationParser.validateManualConfig(
+            name = "Trojan",
+            host = "example.com",
+            portText = "443",
+            uuid = "strong-trojan-pass",
+            security = VpnSecurity.TLS,
+            publicKey = null,
+            protocol = VpnProtocol.TROJAN
+        )
+        assertNull(trojanOk)
+
+        val ssMissingCipher = ConfigurationParser.validateManualConfig(
+            name = "SS",
+            host = "example.com",
+            portText = "8388",
+            uuid = "secret-pass",
+            security = VpnSecurity.NONE,
+            publicKey = null,
+            protocol = VpnProtocol.SHADOWSOCKS,
+            method = ""
+        )
+        assertNotNull(ssMissingCipher)
+
+        val ssOk = ConfigurationParser.validateManualConfig(
+            name = "SS",
+            host = "example.com",
+            portText = "8388",
+            uuid = "secret-pass",
+            security = VpnSecurity.NONE,
+            publicKey = null,
+            protocol = VpnProtocol.SHADOWSOCKS,
+            method = "aes-256-gcm"
+        )
+        assertNull(ssOk)
+    }
+
+    @Test
+    fun parsesTrojanGrpcAndRoundTripsShareUri() {
+        val uri = "trojan://mySecretPass%21@tr.example.com:443?type=grpc&serviceName=trGrpc&sni=cdn.tr.example.com#Smart%20Trojan%20SG"
+        val parsed = ConfigurationParser.parseSingleUri(uri, ConfigSourceType.CLIPBOARD)
+        assertNotNull(parsed)
+        assertEquals(VpnProtocol.TROJAN, parsed?.protocolEnum)
+        assertEquals(VpnTransport.GRPC, parsed?.transportEnum)
+        assertEquals(VpnSecurity.TLS, parsed?.securityEnum)
+        assertEquals("mySecretPass!", parsed?.uuid)
+        assertEquals("trGrpc", parsed?.wsPath)
+        assertEquals("cdn.tr.example.com", parsed?.sni)
+        assertEquals("Smart", parsed?.carrierGroup)
+
+        val shared = ConfigurationParser.buildShareUri(parsed!!)
+        val reparsed = ConfigurationParser.parseSingleUri(shared, ConfigSourceType.CLIPBOARD)
+        assertEquals(parsed.protocol, reparsed?.protocol)
+        assertEquals(parsed.transport, reparsed?.transport)
+        assertEquals(parsed.uuid, reparsed?.uuid)
+        assertEquals(parsed.wsPath, reparsed?.wsPath)
+    }
+
+    @Test
+    fun parsesShadowsocksSip002ObfsAndLegacyFormats() {
+        val sip002Creds = ConfigurationParser.encodeBase64("chacha20-ietf-poly1305:ssPass123".toByteArray(StandardCharsets.UTF_8))
+        val sip002Uri = "ss://$sip002Creds@sg-ss.example.com:8388?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dm.metfone.com.kh#Metfone%20SS"
+        val parsedSip = ConfigurationParser.parseSingleUri(sip002Uri, ConfigSourceType.CLIPBOARD)
+        assertNotNull(parsedSip)
+        assertEquals(VpnProtocol.SHADOWSOCKS, parsedSip?.protocolEnum)
+        assertEquals("chacha20-ietf-poly1305", parsedSip?.method)
+        assertEquals("ssPass123", parsedSip?.uuid)
+        assertEquals(VpnTransport.TCP, parsedSip?.transportEnum)
+        assertEquals("http", parsedSip?.headerType)
+        assertEquals("m.metfone.com.kh", parsedSip?.wsHost)
+
+        val legacyPayload = ConfigurationParser.encodeBase64("aes-256-gcm:legacyPass@198.51.100.9:8443".toByteArray(StandardCharsets.UTF_8))
+        val legacyUri = "ss://$legacyPayload#Legacy%20SS"
+        val parsedLegacy = ConfigurationParser.parseSingleUri(legacyUri, ConfigSourceType.CLIPBOARD)
+        assertNotNull(parsedLegacy)
+        assertEquals(VpnProtocol.SHADOWSOCKS, parsedLegacy?.protocolEnum)
+        assertEquals("aes-256-gcm", parsedLegacy?.method)
+        assertEquals("legacyPass", parsedLegacy?.uuid)
+        assertEquals("198.51.100.9", parsedLegacy?.host)
+        assertEquals(8443L, parsedLegacy?.port)
+
+        val shared = ConfigurationParser.buildShareUri(parsedLegacy!!)
+        val reparsed = ConfigurationParser.parseSingleUri(shared, ConfigSourceType.CLIPBOARD)
+        assertEquals(parsedLegacy.method, reparsed?.method)
+        assertEquals(parsedLegacy.uuid, reparsed?.uuid)
+    }
+
+    @Test
+    fun parsesVlessHttpUpgradeXhttpTcpHttpAndFlow() {
+        val xhttpUri = "vless://550e8400-e29b-41d4-a716-446655440000@x.example.com:443?type=xhttp&security=reality&flow=xtls-rprx-vision&pbk=pubKeyXYZ&sid=ab12&path=%2Fxhttp&host=edge.example.com#XHTTP%20Node"
+        val xhttpParsed = ConfigurationParser.parseSingleUri(xhttpUri, ConfigSourceType.MANUAL)
+        assertEquals(VpnTransport.XHTTP, xhttpParsed?.transportEnum)
+        assertEquals("xtls-rprx-vision", xhttpParsed?.flow)
+        assertEquals("pubKeyXYZ", xhttpParsed?.publicKey)
+        assertEquals("/xhttp", xhttpParsed?.wsPath)
+
+        val upgradeUri = "vless://550e8400-e29b-41d4-a716-446655440000@u.example.com:80?type=httpupgrade&security=none&path=%2Fup&host=cdn.example.com#Upgrade"
+        val upgradeParsed = ConfigurationParser.parseSingleUri(upgradeUri, ConfigSourceType.MANUAL)
+        assertEquals(VpnTransport.HTTPUPGRADE, upgradeParsed?.transportEnum)
+
+        val tcpHttpUri = "vless://550e8400-e29b-41d4-a716-446655440000@t.example.com:80?type=tcp&headerType=http&host=free.metfone.com.kh&path=%2F#TCP%20HTTP"
+        val tcpHttpParsed = ConfigurationParser.parseSingleUri(tcpHttpUri, ConfigSourceType.MANUAL)
+        assertEquals(VpnTransport.TCP, tcpHttpParsed?.transportEnum)
+        assertEquals("http", tcpHttpParsed?.headerType)
+        assertEquals("free.metfone.com.kh", tcpHttpParsed?.wsHost)
+    }
+
+    @Test
+    fun parsesSocksAndHttpProxiesAndRoundTripsShareUri() {
+        val socksUri = "socks://user1:pass%21@198.51.100.10:1080#SG%20SOCKS5"
+        val socksParsed = ConfigurationParser.parseSingleUri(socksUri, ConfigSourceType.CLIPBOARD)
+        assertNotNull(socksParsed)
+        assertEquals(VpnProtocol.SOCKS, socksParsed?.protocolEnum)
+        assertEquals("198.51.100.10", socksParsed?.host)
+        assertEquals(1080L, socksParsed?.port)
+        assertEquals("user1", socksParsed?.method)
+        assertEquals("pass!", socksParsed?.uuid)
+
+        val sharedSocks = ConfigurationParser.buildShareUri(socksParsed!!)
+        val reparsedSocks = ConfigurationParser.parseSingleUri(sharedSocks, ConfigSourceType.CLIPBOARD)
+        assertEquals(VpnProtocol.SOCKS, reparsedSocks?.protocolEnum)
+        assertEquals("user1", reparsedSocks?.method)
+        assertEquals("pass!", reparsedSocks?.uuid)
+
+        val httpUri = "http://proxyUser:proxyPass@203.0.113.5:8080#HTTP%20Node"
+        val httpParsed = ConfigurationParser.parseSingleUri(httpUri, ConfigSourceType.CLIPBOARD)
+        assertNotNull(httpParsed)
+        assertEquals(VpnProtocol.HTTP, httpParsed?.protocolEnum)
+        assertEquals("203.0.113.5", httpParsed?.host)
+        assertEquals(8080L, httpParsed?.port)
+        assertEquals("proxyUser", httpParsed?.method)
+        assertEquals("proxyPass", httpParsed?.uuid)
+
+        val subUrlShouldNotParseAsProxy = ConfigurationParser.parseSingleUri("https://example.com/sub/feed", ConfigSourceType.CLIPBOARD)
+        assertNull(subUrlShouldNotParseAsProxy)
+
+        val socksValidation = ConfigurationParser.validateManualConfig(
+            name = "My SOCKS5",
+            host = "198.51.100.10",
+            portText = "1080",
+            uuid = "",
+            security = VpnSecurity.NONE,
+            publicKey = null,
+            protocol = VpnProtocol.SOCKS
+        )
+        assertNull(socksValidation)
     }
 }
+

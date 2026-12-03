@@ -1,12 +1,12 @@
 package com.example.ui
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,19 +14,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddLink
 import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -44,17 +39,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.model.ConfigSourceType
-import com.example.model.UserSubscription
 import com.example.model.VpnProtocol
 import com.example.model.VpnSecurity
 import com.example.model.VpnServerConfig
 import com.example.model.VpnTransport
-import com.example.ui.theme.EmeraldPrimary
-import com.example.ui.theme.ErrorCrimson
-import com.example.ui.theme.MintCard
-import com.example.ui.theme.PureWhite
-import com.example.ui.theme.TextDark
-import com.example.ui.theme.TextMuted
 import com.example.vpn.ConfigurationParser
 import java.util.UUID
 
@@ -69,18 +57,24 @@ fun ImportOptionsDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Import Configuration", fontWeight = FontWeight.Bold) },
+        title = { Text("Add / Import Configuration", fontWeight = FontWeight.Bold) },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 ImportOptionButton(Icons.Default.ContentPaste, "Import from Clipboard", onImportClipboard)
                 ImportOptionButton(Icons.Default.QrCodeScanner, "Scan QR Code (Camera / Photo)", onImportQr)
                 ImportOptionButton(Icons.Default.FolderOpen, "Import Local File (.txt / .json)", onImportFile)
-                ImportOptionButton(Icons.Default.AddLink, "Subscriptions (URL / Auto-Update)", onOpenSubscriptionDialog)
+                ImportOptionButton(Icons.Default.AddLink, "Add Subscription URL", onOpenSubscriptionDialog)
                 ImportOptionButton(Icons.Default.Edit, "Manual VLESS Configuration") { onOpenManualDialog(VpnProtocol.VLESS) }
                 ImportOptionButton(Icons.Default.Edit, "Manual VMess Configuration") { onOpenManualDialog(VpnProtocol.VMESS) }
+                ImportOptionButton(Icons.Default.Edit, "Manual Trojan Configuration") { onOpenManualDialog(VpnProtocol.TROJAN) }
+                ImportOptionButton(Icons.Default.Edit, "Manual Shadowsocks Configuration") { onOpenManualDialog(VpnProtocol.SHADOWSOCKS) }
+                ImportOptionButton(Icons.Default.Edit, "Manual SOCKS5 Proxy") { onOpenManualDialog(VpnProtocol.SOCKS) }
+                ImportOptionButton(Icons.Default.Edit, "Manual HTTP Proxy") { onOpenManualDialog(VpnProtocol.HTTP) }
             }
         },
         confirmButton = {
@@ -95,14 +89,17 @@ private fun ImportOptionButton(
     label: String,
     onClick: () -> Unit
 ) {
+    val colors = MaterialTheme.colorScheme
     OutlinedButton(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth().height(48.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp),
         shape = RoundedCornerShape(14.dp)
     ) {
-        Icon(icon, contentDescription = null, tint = EmeraldPrimary)
+        Icon(icon, contentDescription = null, tint = colors.primary)
         Spacer(Modifier.width(10.dp))
-        Text(label, modifier = Modifier.weight(1f), color = TextDark)
+        Text(label, modifier = Modifier.weight(1f), color = colors.onSurface)
     }
 }
 
@@ -113,25 +110,57 @@ fun ManualServerDialog(
     onSave: (VpnServerConfig) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val colors = MaterialTheme.colorScheme
     var name by remember { mutableStateOf(existing?.name ?: "") }
     var host by remember { mutableStateOf(existing?.host ?: "") }
-    var port by remember { mutableStateOf((existing?.port ?: 443L).toString()) }
+    var port by remember {
+        mutableStateOf(
+            (existing?.port ?: when (initialProtocol) {
+                VpnProtocol.SHADOWSOCKS -> 8388L
+                VpnProtocol.SOCKS -> 1080L
+                VpnProtocol.HTTP -> 8080L
+                else -> 443L
+            }).toString()
+        )
+    }
+    var countryCode by remember { mutableStateOf(existing?.countryCode ?: "SG") }
     var uuid by remember { mutableStateOf(existing?.uuid ?: "") }
     var alterId by remember { mutableStateOf((existing?.alterId ?: 0L).toString()) }
     var protocol by remember { mutableStateOf(existing?.protocolEnum ?: initialProtocol) }
     var transport by remember { mutableStateOf(existing?.transportEnum ?: VpnTransport.TCP) }
-    var security by remember { mutableStateOf(existing?.securityEnum ?: VpnSecurity.TLS) }
-    var carrierGroup by remember { mutableStateOf(existing?.carrierGroup ?: "Metfone") }
+    var security by remember {
+        mutableStateOf(
+            existing?.securityEnum ?: when (initialProtocol) {
+                VpnProtocol.SHADOWSOCKS, VpnProtocol.SOCKS, VpnProtocol.HTTP -> VpnSecurity.NONE
+                else -> VpnSecurity.TLS
+            }
+        )
+    }
+    var carrierGroup by remember { mutableStateOf(existing?.carrierGroup ?: "Other") }
     var wsPath by remember { mutableStateOf(existing?.wsPath ?: "/") }
     var wsHost by remember { mutableStateOf(existing?.wsHost ?: "") }
     var sni by remember { mutableStateOf(existing?.sni ?: "") }
     var publicKey by remember { mutableStateOf(existing?.publicKey ?: "") }
     var shortId by remember { mutableStateOf(existing?.shortId ?: "") }
+    var flow by remember { mutableStateOf(existing?.flow ?: "") }
+    var method by remember {
+        mutableStateOf(
+            existing?.method ?: if (initialProtocol == VpnProtocol.SHADOWSOCKS) "aes-256-gcm" else ""
+        )
+    }
+    var httpHeaderEnabled by remember { mutableStateOf(existing?.headerType.equals("http", ignoreCase = true)) }
     var validationError by remember { mutableStateOf<String?>(null) }
+
+    val isProxyProtocol = protocol == VpnProtocol.SOCKS || protocol == VpnProtocol.HTTP
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) "Manual ${protocol.label} Config" else "Edit Server", fontWeight = FontWeight.Bold) },
+        title = {
+            Text(
+                if (existing == null) "Manual ${protocol.label} Config" else "Edit ${existing.name}",
+                fontWeight = FontWeight.Bold
+            )
+        },
         text = {
             Column(
                 modifier = Modifier
@@ -139,28 +168,128 @@ fun ManualServerDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     VpnProtocol.entries.forEach { p ->
                         FilterChip(
                             selected = protocol == p,
-                            onClick = { protocol = p },
+                            onClick = {
+                                protocol = p
+                                if (p == VpnProtocol.SHADOWSOCKS && method.isBlank()) {
+                                    method = "aes-256-gcm"
+                                }
+                                if (p == VpnProtocol.SOCKS || p == VpnProtocol.HTTP) {
+                                    transport = VpnTransport.TCP
+                                    if (p == VpnProtocol.SOCKS) security = VpnSecurity.NONE
+                                }
+                            },
                             label = { Text(p.label) }
                         )
                     }
                 }
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Server Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = host, onValueChange = { host = it }, label = { Text("Host / IP") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Server Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = host,
+                    onValueChange = { host = it },
+                    label = { Text("Host / IP") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = port, onValueChange = { port = it.filter(Char::isDigit) }, label = { Text("Port") }, singleLine = true, modifier = Modifier.weight(1f))
-                    if (protocol == VpnProtocol.VMESS) {
-                        OutlinedTextField(value = alterId, onValueChange = { alterId = it.filter(Char::isDigit) }, label = { Text("AlterID") }, singleLine = true, modifier = Modifier.weight(1f))
-                    }
+                    OutlinedTextField(
+                        value = port,
+                        onValueChange = { port = it.filter(Char::isDigit) },
+                        label = { Text("Port") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = countryCode,
+                        onValueChange = { countryCode = it.uppercase().take(4) },
+                        label = { Text("Country") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
-                OutlinedTextField(value = uuid, onValueChange = { uuid = it }, label = { Text("UUID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
-                Text("Carrier Folder", style = MaterialTheme.typography.labelMedium, color = TextMuted)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("Metfone", "Cellcard", "Other").forEach { c ->
+                if (protocol == VpnProtocol.VMESS) {
+                    OutlinedTextField(
+                        value = alterId,
+                        onValueChange = { alterId = it.filter(Char::isDigit) },
+                        label = { Text("AlterID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                if (isProxyProtocol) {
+                    OutlinedTextField(
+                        value = method,
+                        onValueChange = { method = it },
+                        label = { Text("Username (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = uuid,
+                        onValueChange = { uuid = it },
+                        label = { Text("Password (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    val credentialLabel = when (protocol) {
+                        VpnProtocol.TROJAN -> "Trojan Password"
+                        VpnProtocol.SHADOWSOCKS -> "Shadowsocks Password"
+                        else -> "UUID"
+                    }
+                    OutlinedTextField(
+                        value = uuid,
+                        onValueChange = { uuid = it },
+                        label = { Text(credentialLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                if (protocol == VpnProtocol.SHADOWSOCKS) {
+                    OutlinedTextField(
+                        value = method,
+                        onValueChange = { method = it },
+                        label = { Text("Cipher Method (e.g. aes-256-gcm, chacha20-ietf-poly1305)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                if (protocol == VpnProtocol.VLESS) {
+                    OutlinedTextField(
+                        value = flow,
+                        onValueChange = { flow = it },
+                        label = { Text("Flow (optional, e.g. xtls-rprx-vision)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Text("Carrier Folder", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("Metfone", "Cellcard", "Smart", "Other").forEach { c ->
                         FilterChip(
                             selected = carrierGroup == c,
                             onClick = { carrierGroup = c },
@@ -169,178 +298,116 @@ fun ManualServerDialog(
                     }
                 }
 
-                Text("Transport", style = MaterialTheme.typography.labelMedium, color = TextMuted)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    VpnTransport.entries.forEach { t ->
-                        FilterChip(selected = transport == t, onClick = { transport = t }, label = { Text(t.label) })
+                if (!isProxyProtocol) {
+                    Text("Transport", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        VpnTransport.entries.forEach { t ->
+                            FilterChip(selected = transport == t, onClick = { transport = t }, label = { Text(t.label) })
+                        }
                     }
                 }
 
-                Text("Security", style = MaterialTheme.typography.labelMedium, color = TextMuted)
+                Text("Security", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    VpnSecurity.entries.forEach { s ->
+                    val secOptions = if (isProxyProtocol) listOf(VpnSecurity.NONE, VpnSecurity.TLS) else VpnSecurity.entries
+                    secOptions.forEach { s ->
                         FilterChip(selected = security == s, onClick = { security = s }, label = { Text(s.label) })
                     }
                 }
 
-                if (transport == VpnTransport.WS) {
-                    OutlinedTextField(value = wsPath, onValueChange = { wsPath = it }, label = { Text("WS Path") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = wsHost, onValueChange = { wsHost = it }, label = { Text("WS Host") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (!isProxyProtocol && transport == VpnTransport.TCP) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("TCP HTTP Header Payload", style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = httpHeaderEnabled, onCheckedChange = { httpHeaderEnabled = it })
+                    }
                 }
+
+                if (!isProxyProtocol) {
+                    if (transport == VpnTransport.GRPC) {
+                        OutlinedTextField(value = wsPath, onValueChange = { wsPath = it }, label = { Text("gRPC Service Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = wsHost, onValueChange = { wsHost = it }, label = { Text("gRPC Authority (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    } else if (transport != VpnTransport.TCP || httpHeaderEnabled) {
+                        OutlinedTextField(value = wsPath, onValueChange = { wsPath = it }, label = { Text("${transport.label} Path") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = wsHost, onValueChange = { wsHost = it }, label = { Text("Host / Bug Host Header") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+
                 if (security != VpnSecurity.NONE) {
                     OutlinedTextField(value = sni, onValueChange = { sni = it }, label = { Text("SNI") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
-                if (security == VpnSecurity.REALITY) {
+                if (!isProxyProtocol && security == VpnSecurity.REALITY) {
                     OutlinedTextField(value = publicKey, onValueChange = { publicKey = it }, label = { Text("Reality Public Key (pbk)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = shortId, onValueChange = { shortId = it }, label = { Text("Reality Short ID (sid)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
 
                 if (validationError != null) {
-                    Text(validationError.orEmpty(), color = ErrorCrimson, style = MaterialTheme.typography.bodyMedium)
+                    Text(validationError.orEmpty(), color = colors.error, style = MaterialTheme.typography.bodyMedium)
                 }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    val err = ConfigurationParser.validateManualConfig(name, host, port, uuid, security, publicKey)
+                    val err = ConfigurationParser.validateManualConfig(
+                        name = name,
+                        host = host,
+                        portText = port,
+                        uuid = uuid,
+                        security = security,
+                        publicKey = publicKey,
+                        protocol = protocol,
+                        method = method
+                    )
                     if (err != null) {
                         validationError = err
                         return@Button
                     }
+                    val needsPathHost = !isProxyProtocol && (transport != VpnTransport.TCP || httpHeaderEnabled)
                     val cfg = (existing ?: VpnServerConfig()).copy(
                         id = existing?.id?.takeIf { it.isNotBlank() } ?: "cfg_${UUID.randomUUID().toString().replace("-", "").take(14)}",
                         name = name.trim(),
                         folderId = carrierGroup.lowercase(),
                         carrierGroup = carrierGroup,
+                        countryCode = countryCode.trim().ifBlank { "SG" },
                         host = host.trim(),
                         port = port.toLong(),
                         protocol = protocol.name,
-                        transport = transport.name,
+                        transport = if (isProxyProtocol) VpnTransport.TCP.name else transport.name,
                         security = security.name,
                         uuid = uuid.trim(),
                         alterId = (alterId.toLongOrNull() ?: 0L).coerceIn(0L, 64L),
-                        wsPath = if (transport == VpnTransport.WS) wsPath.trim().ifEmpty { "/" } else null,
-                        wsHost = if (transport == VpnTransport.WS) wsHost.trim().ifEmpty { null } else null,
+                        wsPath = if (needsPathHost) wsPath.trim().ifEmpty { if (transport == VpnTransport.GRPC) "" else "/" } else null,
+                        wsHost = if (needsPathHost) wsHost.trim().ifEmpty { null } else null,
                         sni = if (security != VpnSecurity.NONE) sni.trim().ifEmpty { null } else null,
-                        publicKey = if (security == VpnSecurity.REALITY) publicKey.trim().ifEmpty { null } else null,
-                        shortId = if (security == VpnSecurity.REALITY) shortId.trim().ifEmpty { null } else null,
+                        publicKey = if (!isProxyProtocol && security == VpnSecurity.REALITY) publicKey.trim().ifEmpty { null } else null,
+                        shortId = if (!isProxyProtocol && security == VpnSecurity.REALITY) shortId.trim().ifEmpty { null } else null,
+                        flow = if (protocol == VpnProtocol.VLESS) flow.trim().ifEmpty { null } else null,
+                        method = when (protocol) {
+                            VpnProtocol.SHADOWSOCKS -> method.trim().ifEmpty { "aes-256-gcm" }
+                            VpnProtocol.SOCKS, VpnProtocol.HTTP -> method.trim().ifEmpty { null }
+                            else -> null
+                        },
+                        headerType = if (!isProxyProtocol && transport == VpnTransport.TCP && httpHeaderEnabled) "http" else null,
                         sourceType = existing?.sourceType ?: ConfigSourceType.MANUAL.name
                     )
                     onSave(cfg)
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = PureWhite)
+                colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary)
             ) {
                 Text("Save")
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
-    )
-}
-
-@Composable
-fun SubscriptionsDialog(
-    subscriptions: List<UserSubscription>,
-    onAddSubscription: (name: String, url: String, carrierGroup: String, autoUpdate: Boolean, hours: Long) -> Unit,
-    onRefreshSubscription: (UserSubscription) -> Unit,
-    onDeleteSubscription: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var name by remember { mutableStateOf("") }
-    var url by remember { mutableStateOf("") }
-    var carrierGroup by remember { mutableStateOf("Other") }
-    var autoUpdate by remember { mutableStateOf(true) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Manage Subscriptions", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Subscription Name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    label = { Text("Subscription URL (https://...)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("Metfone", "Cellcard", "Other").forEach { c ->
-                        FilterChip(selected = carrierGroup == c, onClick = { carrierGroup = c }, label = { Text(c) })
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Auto Update (24h)", style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = autoUpdate, onCheckedChange = { autoUpdate = it })
-                }
-                if (errorMsg != null) {
-                    Text(errorMsg.orEmpty(), color = ErrorCrimson, style = MaterialTheme.typography.bodyMedium)
-                }
-                Button(
-                    onClick = {
-                        if (name.isBlank() || !url.trim().startsWith("http")) {
-                            errorMsg = "Enter a valid name and http(s) URL"
-                            return@Button
-                        }
-                        errorMsg = null
-                        onAddSubscription(name.trim(), url.trim(), carrierGroup, autoUpdate, 24L)
-                        name = ""
-                        url = ""
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = PureWhite)
-                ) {
-                    Text("Add & Sync Subscription")
-                }
-
-                if (subscriptions.isNotEmpty()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text("Saved Subscriptions", style = MaterialTheme.typography.titleMedium)
-                    subscriptions.forEach { sub ->
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = MintCard),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(sub.name, fontWeight = FontWeight.Bold)
-                                    Text("${sub.carrierGroup} • ${sub.serverCount} servers", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
-                                }
-                                IconButton(onClick = { onRefreshSubscription(sub) }) {
-                                    Icon(Icons.Default.Refresh, contentDescription = "Refresh subscription", tint = EmeraldPrimary)
-                                }
-                                IconButton(onClick = { onDeleteSubscription(sub.id) }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete subscription", tint = ErrorCrimson)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Done") }
         }
     )
 }

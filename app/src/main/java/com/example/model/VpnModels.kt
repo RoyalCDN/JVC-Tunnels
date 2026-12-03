@@ -8,21 +8,46 @@ import com.google.firebase.firestore.ServerTimestamp
 
 enum class VpnProtocol(val label: String) {
     VLESS("VLESS"),
-    VMESS("VMess");
+    VMESS("VMess"),
+    TROJAN("Trojan"),
+    SHADOWSOCKS("Shadowsocks"),
+    SOCKS("SOCKS5"),
+    HTTP("HTTP");
 
     companion object {
-        fun fromRaw(raw: String?): VpnProtocol =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: VLESS
+        fun fromRaw(raw: String?): VpnProtocol {
+            val clean = raw?.trim().orEmpty()
+            return when {
+                clean.equals("SS", ignoreCase = true) || clean.equals("SHADOWSOCKS", ignoreCase = true) -> SHADOWSOCKS
+                clean.equals("TROJAN", ignoreCase = true) -> TROJAN
+                clean.equals("VMESS", ignoreCase = true) -> VMESS
+                clean.equals("SOCKS", ignoreCase = true) || clean.equals("SOCKS5", ignoreCase = true) -> SOCKS
+                clean.equals("HTTP", ignoreCase = true) || clean.equals("HTTPS", ignoreCase = true) -> HTTP
+                else -> entries.firstOrNull { it.name.equals(clean, ignoreCase = true) || it.label.equals(clean, ignoreCase = true) } ?: VLESS
+            }
+        }
     }
 }
 
 enum class VpnTransport(val label: String) {
     TCP("TCP"),
-    WS("WebSocket");
+    WS("WebSocket"),
+    GRPC("gRPC"),
+    HTTPUPGRADE("HTTPUpgrade"),
+    XHTTP("XHTTP"),
+    H2("HTTP/2");
 
     companion object {
-        fun fromRaw(raw: String?): VpnTransport =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) || it.label.equals(raw, ignoreCase = true) } ?: TCP
+        fun fromRaw(raw: String?): VpnTransport {
+            return when (raw?.trim()?.uppercase()) {
+                "WS", "WEBSOCKET" -> WS
+                "GRPC" -> GRPC
+                "HTTPUPGRADE" -> HTTPUPGRADE
+                "XHTTP", "SPLITHTTP" -> XHTTP
+                "H2", "HTTP" -> H2
+                else -> TCP
+            }
+        }
     }
 }
 
@@ -51,7 +76,41 @@ enum class VpnConnectionState {
     CONNECTING,
     CONNECTED,
     RECONNECTING,
+    DISCONNECTING,
     ERROR
+}
+
+enum class ThemeMode(val key: String) {
+    SYSTEM("SYSTEM"),
+    LIGHT("LIGHT"),
+    DARK("DARK");
+
+    companion object {
+        fun fromRaw(raw: String?): ThemeMode =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: SYSTEM
+    }
+}
+
+enum class NavStyle(val key: String) {
+    CURVE("CURVE"),
+    FLAT("FLAT");
+
+    companion object {
+        fun fromRaw(raw: String?): NavStyle =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: CURVE
+    }
+}
+
+enum class RouteMode(val key: String) {
+    RULE("RULE"),
+    GLOBAL("GLOBAL"),
+    DIRECT("DIRECT"),
+    BLOCK("BLOCK");
+
+    companion object {
+        fun fromRaw(raw: String?): RouteMode =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: RULE
+    }
 }
 
 enum class LogLevel {
@@ -108,6 +167,9 @@ data class VpnServerConfig(
     val sni: String? = null,
     val publicKey: String? = null,
     val shortId: String? = null,
+    val flow: String? = null,
+    val method: String? = null,
+    val headerType: String? = null,
     val tier: String = "free",
     val enabled: Boolean = true,
     val favorite: Boolean = false,
@@ -134,6 +196,9 @@ data class UserSubscription(
     val autoUpdate: Boolean = true,
     val autoUpdateHours: Long = 24L,
     val serverCount: Long = 0L,
+    val expiresAtMillis: Long? = null,
+    val usedBytes: Long? = null,
+    val totalBytes: Long? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -191,15 +256,56 @@ data class VpnLogItem(
 )
 
 data class VpnSettingsState(
+    // General
+    val themeMode: String = ThemeMode.SYSTEM.key,
     val language: String = "en",
+    val navStyle: String = NavStyle.CURVE.key,
+    // Device
+    val deviceId: String = "",
+    val showPublicIp: Boolean = false,
+    // Tunnel & Proxy
     val tunModeEnabled: Boolean = true,
+    val localSocksPort: Int = 10808,
+    val localHttpPort: Int = 10809,
+    val bypassLan: Boolean = true,
+    val ipv6Enabled: Boolean = true,
     val autoRouteEnabled: Boolean = true,
-    val autoReconnectEnabled: Boolean = true,
-    val allowInsecureTls: Boolean = false,
+    // DNS Settings
     val primaryDns: String = "1.1.1.1",
     val secondaryDns: String = "8.8.8.8",
+    val remoteDns: String = "tcp://1.1.1.1",
+    val fakeDnsEnabled: Boolean = false,
+    val dnsRoutingEnabled: Boolean = true,
+    // Route Settings
+    val routeMode: String = RouteMode.RULE.key,
+    val disallowedApps: Set<String> = emptySet(),
+    // Advanced
+    val connectionTimeoutSec: Int = 6,
+    val autoReconnectEnabled: Boolean = true,
+    val networkMonitoringEnabled: Boolean = true,
+    val logLevel: String = "warning",
+    val allowInsecureTls: Boolean = false,
+    // Selection
     val preferredProtocol: String = "AUTO",
     val selectedServerId: String? = null
+) {
+    val themeModeEnum: ThemeMode get() = ThemeMode.fromRaw(themeMode)
+    val navStyleEnum: NavStyle get() = NavStyle.fromRaw(navStyle)
+    val routeModeEnum: RouteMode get() = RouteMode.fromRaw(routeMode)
+}
+
+data class PublicIpInfo(
+    val ip: String = "",
+    val country: String = "",
+    val isp: String = "",
+    val checkedAtMillis: Long = 0L
+)
+
+data class SpeedTestResult(
+    val downloadBps: Long = 0L,
+    val latencyMs: Int = -1,
+    val testedAtMillis: Long = 0L,
+    val serverLabel: String = ""
 )
 
 data class VpnTelemetry(

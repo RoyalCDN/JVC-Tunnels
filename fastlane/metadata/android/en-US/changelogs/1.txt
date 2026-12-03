@@ -1,0 +1,5 @@
+* Initial release of JVC Tunnel
+* Added VLESS, VMess, Trojan, and Shadowsocks protocol support
+* Added TCP HTTP header payload, WebSocket, gRPC, HTTPUpgrade, XHTTP, TLS, and REALITY support
+* Integrated AndroidLibXrayLite and hev-socks5-tunnel TUN routing
+* Added Khmer & English bilingual UI, Admin Panel, and live announcements

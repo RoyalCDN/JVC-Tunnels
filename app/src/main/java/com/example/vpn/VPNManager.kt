@@ -3,6 +3,8 @@ package com.example.vpn
 import android.content.Context
 import android.net.VpnService
 import com.example.model.LogLevel
+import com.example.model.PublicIpInfo
+import com.example.model.SpeedTestResult
 import com.example.model.VpnConnectionState
 import com.example.model.VpnLogItem
 import com.example.model.VpnSecurity
@@ -18,8 +20,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.File
 import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.Socket
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLParameters
@@ -62,6 +70,7 @@ object VPNManager {
         if (snapshot.state == VpnConnectionState.CONNECTED || snapshot.state == VpnConnectionState.RECONNECTING) {
             onSessionCompleted?.invoke(snapshot)
         }
+        _telemetry.update { it.copy(state = VpnConnectionState.DISCONNECTING, downloadBytesPerSec = 0L, uploadBytesPerSec = 0L) }
         JvcVpnService.startDisconnect(context)
     }
 
@@ -151,6 +160,119 @@ object VPNManager {
         if (_logs.value.isEmpty() && items.isNotEmpty()) {
             _logs.value = items
         }
+    }
+
+    private fun buildToolHttpClient(settings: VpnSettingsState): OkHttpClient {
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(settings.connectionTimeoutSec.toLong().coerceIn(3L, 20L), TimeUnit.SECONDS)
+            .readTimeout(15L, TimeUnit.SECONDS)
+        if (_telemetry.value.state == VpnConnectionState.CONNECTED) {
+            val socksPort = settings.localSocksPort.coerceIn(1024, 65534)
+            builder.proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort)))
+        }
+        return builder.build()
+    }
+
+    suspend fun fetchPublicIpInfo(settings: VpnSettingsState): Result<PublicIpInfo> = withContext(Dispatchers.IO) {
+        try {
+            val client = buildToolHttpClient(settings)
+            val req = Request.Builder()
+                .url("https://ipwho.is/")
+                .header("User-Agent", "JVC-Tunnel-Android/2.0")
+                .build()
+            val bodyStr = client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                resp.body?.string().orEmpty()
+            }
+            val json = JSONObject(bodyStr)
+            val ip = json.optString("ip").trim()
+            if (ip.isEmpty()) error("Empty IP response")
+            val country = json.optString("country").trim()
+            val isp = json.optJSONObject("connection")?.optString("isp")?.trim().orEmpty()
+            val info = PublicIpInfo(
+                ip = ip,
+                country = country,
+                isp = isp,
+                checkedAtMillis = System.currentTimeMillis()
+            )
+            appendLog(LogLevel.INFO, "IP", "Public IP: $ip ${if (country.isNotBlank()) "($country)" else ""}")
+            Result.success(info)
+        } catch (e: Exception) {
+            // Fallback to ipify
+            try {
+                val client = buildToolHttpClient(settings)
+                val req = Request.Builder().url("https://api.ipify.org?format=json").build()
+                val ip = client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                    JSONObject(resp.body?.string().orEmpty()).optString("ip").trim()
+                }
+                if (ip.isEmpty()) error("IP unavailable")
+                Result.success(PublicIpInfo(ip = ip, checkedAtMillis = System.currentTimeMillis()))
+            } catch (fallbackErr: Exception) {
+                Result.failure(fallbackErr)
+            }
+        }
+    }
+
+    suspend fun runSpeedTest(settings: VpnSettingsState): Result<SpeedTestResult> = withContext(Dispatchers.IO) {
+        try {
+            val client = buildToolHttpClient(settings)
+            val viaTunnel = _telemetry.value.state == VpnConnectionState.CONNECTED
+            val t0 = System.nanoTime()
+            val probeReq = Request.Builder()
+                .url("https://www.gstatic.com/generate_204")
+                .build()
+            client.newCall(probeReq).execute().use { resp ->
+                if (!resp.isSuccessful && resp.code != 204) error("Probe HTTP ${resp.code}")
+            }
+            val latencyMs = ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceAtLeast(1)
+
+            val dlReq = Request.Builder()
+                .url("https://speed.cloudflare.com/__down?bytes=1500000")
+                .header("User-Agent", "JVC-Tunnel-Android/2.0")
+                .build()
+            val dlStart = System.nanoTime()
+            var totalBytes = 0L
+            client.newCall(dlReq).execute().use { resp ->
+                if (!resp.isSuccessful) error("Speed test HTTP ${resp.code}")
+                val stream = resp.body?.byteStream() ?: error("Empty response stream")
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val n = stream.read(buf)
+                    if (n <= 0) break
+                    totalBytes += n
+                }
+            }
+            val elapsedSec = ((System.nanoTime() - dlStart) / 1_000_000_000.0).coerceAtLeast(0.05)
+            val bps = (totalBytes / elapsedSec).toLong().coerceAtLeast(1L)
+            val label = if (viaTunnel) (_telemetry.value.activeServer?.name ?: "VPN Tunnel") else "Direct Network"
+            appendLog(LogLevel.SUCCESS, "SpeedTest", "$label: ↓ ${formatSpeed(bps)} • Ping ${latencyMs}ms")
+            Result.success(
+                SpeedTestResult(
+                    downloadBps = bps,
+                    latencyMs = latencyMs,
+                    testedAtMillis = System.currentTimeMillis(),
+                    serverLabel = label
+                )
+            )
+        } catch (e: Exception) {
+            appendLog(LogLevel.WARNING, "SpeedTest", "Failed: ${e.localizedMessage ?: "Network error"}")
+            Result.failure(e)
+        }
+    }
+
+    fun clearAppCache(context: Context): Long {
+        fun dirSize(file: File): Long {
+            if (!file.exists()) return 0L
+            return if (file.isDirectory) file.listFiles()?.sumOf { dirSize(it) } ?: 0L else file.length()
+        }
+        val before = dirSize(context.cacheDir) + dirSize(context.codeCacheDir)
+        runCatching { context.cacheDir.listFiles()?.forEach { it.deleteRecursively() } }
+        runCatching { context.codeCacheDir.listFiles()?.forEach { it.deleteRecursively() } }
+        val after = dirSize(context.cacheDir) + dirSize(context.codeCacheDir)
+        val cleared = (before - after).coerceAtLeast(0L)
+        appendLog(LogLevel.INFO, "Cache", "Cleared ${formatBytes(cleared)} from app cache")
+        return cleared
     }
 
     /**

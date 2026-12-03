@@ -3,6 +3,7 @@ package com.example.vpn
 import android.annotation.SuppressLint
 import android.content.Context
 import android.util.Base64
+import com.example.model.RouteMode
 import com.example.model.VpnProtocol
 import com.example.model.VpnSecurity
 import com.example.model.VpnServerConfig
@@ -103,11 +104,14 @@ class V2RayEngine {
     fun buildXrayConfigJson(
         config: VpnServerConfig,
         settings: VpnSettingsState,
-        socksPort: Int = LOCAL_SOCKS_PORT,
-        httpPort: Int = LOCAL_HTTP_PORT,
+        socksPort: Int = settings.localSocksPort.coerceIn(1024, 65534),
+        httpPort: Int = settings.localHttpPort.coerceIn(1025, 65535),
         useNativeTunInbound: Boolean = false
     ): String {
-        val logObj = JSONObject().put("loglevel", "warning")
+        val logLevel = settings.logLevel.lowercase().takeIf {
+            it in setOf("none", "error", "warning", "info", "debug")
+        } ?: "warning"
+        val logObj = JSONObject().put("loglevel", logLevel)
 
         val statsObj = JSONObject()
 
@@ -125,19 +129,28 @@ class V2RayEngine {
 
         val primaryDns = settings.primaryDns.trim().ifBlank { "1.1.1.1" }
         val secondaryDns = settings.secondaryDns.trim().ifBlank { "8.8.8.8" }
+        val remoteDns = settings.remoteDns.trim().ifBlank { "tcp://$primaryDns" }
         val dnsServers = JSONArray()
-            .put("tcp://$primaryDns")
-            .put("tcp://$secondaryDns")
-            .put(primaryDns)
-            .put("localhost")
+        if (settings.fakeDnsEnabled) {
+            dnsServers.put("fakedns")
+        }
+        dnsServers.put(remoteDns)
+        if (!remoteDns.contains(primaryDns)) dnsServers.put("tcp://$primaryDns")
+        dnsServers.put("tcp://$secondaryDns")
+        dnsServers.put(primaryDns)
+        dnsServers.put("localhost")
         val dnsObj = JSONObject()
             .put("servers", dnsServers)
-            .put("queryStrategy", "UseIPv4")
+            .put("queryStrategy", if (settings.ipv6Enabled) "UseIP" else "UseIPv4")
             .put("disableCache", false)
 
+        val destOverride = JSONArray().put("http").put("tls").put("quic")
+        if (settings.fakeDnsEnabled) {
+            destOverride.put("fakedns")
+        }
         val sniffingObj = JSONObject()
             .put("enabled", true)
-            .put("destOverride", JSONArray().put("http").put("tls").put("quic"))
+            .put("destOverride", destOverride)
             .put("routeOnly", false)
 
         val inbounds = JSONArray()
@@ -178,30 +191,87 @@ class V2RayEngine {
             inbounds.put(socksInbound).put(httpInbound)
         }
 
-        val userObj = JSONObject().put("id", config.uuid.trim())
-        if (config.protocolEnum == VpnProtocol.VLESS) {
-            userObj.put("encryption", "none")
-        } else {
-            userObj.put("alterId", config.alterId.toInt().coerceIn(0, 64))
-            userObj.put("security", "auto")
+        val proxySettings = JSONObject()
+        when (config.protocolEnum) {
+            VpnProtocol.VLESS -> {
+                val userObj = JSONObject()
+                    .put("id", config.uuid.trim())
+                    .put("encryption", config.method?.takeIf { it.isNotBlank() } ?: "none")
+                config.flow?.takeIf { it.isNotBlank() }?.let { userObj.put("flow", it.trim()) }
+                val vnextEntry = JSONObject()
+                    .put("address", config.host.trim())
+                    .put("port", config.port.toInt())
+                    .put("users", JSONArray().put(userObj))
+                proxySettings.put("vnext", JSONArray().put(vnextEntry))
+            }
+            VpnProtocol.VMESS -> {
+                val userObj = JSONObject()
+                    .put("id", config.uuid.trim())
+                    .put("alterId", config.alterId.toInt().coerceIn(0, 64))
+                    .put("security", config.method?.takeIf { it.isNotBlank() } ?: "auto")
+                val vnextEntry = JSONObject()
+                    .put("address", config.host.trim())
+                    .put("port", config.port.toInt())
+                    .put("users", JSONArray().put(userObj))
+                proxySettings.put("vnext", JSONArray().put(vnextEntry))
+            }
+            VpnProtocol.TROJAN -> {
+                val serverEntry = JSONObject()
+                    .put("address", config.host.trim())
+                    .put("port", config.port.toInt())
+                    .put("password", config.uuid.trim())
+                    .put("level", 0)
+                proxySettings.put("servers", JSONArray().put(serverEntry))
+            }
+            VpnProtocol.SHADOWSOCKS -> {
+                val serverEntry = JSONObject()
+                    .put("address", config.host.trim())
+                    .put("port", config.port.toInt())
+                    .put("method", config.method?.takeIf { it.isNotBlank() } ?: "aes-256-gcm")
+                    .put("password", config.uuid.trim())
+                    .put("uot", true)
+                proxySettings.put("servers", JSONArray().put(serverEntry))
+            }
+            VpnProtocol.SOCKS, VpnProtocol.HTTP -> {
+                val serverEntry = JSONObject()
+                    .put("address", config.host.trim())
+                    .put("port", config.port.toInt())
+                val username = config.method?.trim().orEmpty()
+                val password = config.uuid.trim()
+                if (username.isNotEmpty() || password.isNotEmpty()) {
+                    serverEntry.put(
+                        "users",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("user", username)
+                                .put("pass", password)
+                        )
+                    )
+                }
+                proxySettings.put("servers", JSONArray().put(serverEntry))
+            }
         }
 
-        val vnextEntry = JSONObject()
-            .put("address", config.host.trim())
-            .put("port", config.port.toInt())
-            .put("users", JSONArray().put(userObj))
+        val networkName = when (config.transportEnum) {
+            VpnTransport.TCP -> "tcp"
+            VpnTransport.WS -> "ws"
+            VpnTransport.GRPC -> "grpc"
+            VpnTransport.HTTPUPGRADE -> "httpupgrade"
+            VpnTransport.XHTTP -> "xhttp"
+            VpnTransport.H2 -> "http"
+        }
+        val streamSettings = JSONObject().put("network", networkName)
 
-        val streamSettings = JSONObject()
-            .put("network", if (config.transportEnum == VpnTransport.WS) "ws" else "tcp")
-
-        val serverSni = config.sni?.takeIf { it.isNotBlank() } ?: config.host.trim()
+        val serverSni = config.sni?.takeIf { it.isNotBlank() }
+            ?: config.wsHost?.takeIf { it.isNotBlank() }
+            ?: config.host.trim()
         when (config.securityEnum) {
             VpnSecurity.TLS -> {
                 streamSettings.put("security", "tls")
-                val alpnArray = if (config.transportEnum == VpnTransport.WS) {
-                    JSONArray().put("http/1.1")
-                } else {
-                    JSONArray().put("h2").put("http/1.1")
+                val alpnArray = when (config.transportEnum) {
+                    VpnTransport.WS, VpnTransport.HTTPUPGRADE -> JSONArray().put("http/1.1")
+                    VpnTransport.GRPC, VpnTransport.XHTTP, VpnTransport.H2 -> JSONArray().put("h2")
+                    VpnTransport.TCP -> JSONArray().put("h2").put("http/1.1")
                 }
                 val tlsSettings = JSONObject()
                     .put("serverName", serverSni)
@@ -225,29 +295,90 @@ class V2RayEngine {
             }
         }
 
-        if (config.transportEnum == VpnTransport.WS) {
-            val wsHost = config.wsHost?.takeIf { it.isNotBlank() } ?: serverSni
-            val wsPath = (config.wsPath?.takeIf { it.isNotBlank() } ?: "/").let {
-                if (it.startsWith("/")) it else "/$it"
+        val wsHost = config.wsHost?.takeIf { it.isNotBlank() } ?: serverSni
+        val wsPath = (config.wsPath?.takeIf { it.isNotBlank() } ?: "/").let {
+            if (it.startsWith("/")) it else "/$it"
+        }
+        when (config.transportEnum) {
+            VpnTransport.TCP -> {
+                if (config.headerType.equals("http", ignoreCase = true)) {
+                    val reqHeaders = JSONObject()
+                        .put("Host", JSONArray().put(wsHost))
+                        .put(
+                            "User-Agent",
+                            JSONArray()
+                                .put("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+                        )
+                        .put("Accept-Encoding", JSONArray().put("gzip, deflate"))
+                        .put("Connection", JSONArray().put("keep-alive"))
+                        .put("Pragma", "no-cache")
+                    val httpReq = JSONObject()
+                        .put("version", "1.1")
+                        .put("method", "GET")
+                        .put("path", JSONArray().put(wsPath))
+                        .put("headers", reqHeaders)
+                    val tcpHeader = JSONObject()
+                        .put("type", "http")
+                        .put("request", httpReq)
+                    streamSettings.put("tcpSettings", JSONObject().put("header", tcpHeader))
+                }
             }
-            val wsSettings = JSONObject()
-                .put("path", wsPath)
-                .put("host", wsHost)
-                .put("headers", JSONObject().put("Host", wsHost))
-            streamSettings.put("wsSettings", wsSettings)
+            VpnTransport.WS -> {
+                val wsSettings = JSONObject()
+                    .put("path", wsPath)
+                    .put("host", wsHost)
+                    .put("headers", JSONObject().put("Host", wsHost))
+                streamSettings.put("wsSettings", wsSettings)
+            }
+            VpnTransport.GRPC -> {
+                val serviceName = config.wsPath?.trim()?.removePrefix("/").orEmpty()
+                val grpcSettings = JSONObject()
+                    .put("serviceName", serviceName)
+                    .put("authority", config.wsHost?.trim().orEmpty())
+                    .put("multiMode", false)
+                streamSettings.put("grpcSettings", grpcSettings)
+            }
+            VpnTransport.HTTPUPGRADE -> {
+                val upgradeSettings = JSONObject()
+                    .put("path", wsPath)
+                    .put("host", wsHost)
+                streamSettings.put("httpupgradeSettings", upgradeSettings)
+            }
+            VpnTransport.XHTTP -> {
+                val xhttpSettings = JSONObject()
+                    .put("path", wsPath)
+                    .put("host", wsHost)
+                    .put("mode", "auto")
+                streamSettings.put("xhttpSettings", xhttpSettings)
+            }
+            VpnTransport.H2 -> {
+                val httpSettings = JSONObject()
+                    .put("path", wsPath)
+                    .put("host", JSONArray().put(wsHost))
+                streamSettings.put("httpSettings", httpSettings)
+            }
+        }
+
+        val xrayProtocolName = when (config.protocolEnum) {
+            VpnProtocol.VLESS -> "vless"
+            VpnProtocol.VMESS -> "vmess"
+            VpnProtocol.TROJAN -> "trojan"
+            VpnProtocol.SHADOWSOCKS -> "shadowsocks"
+            VpnProtocol.SOCKS -> "socks"
+            VpnProtocol.HTTP -> "http"
         }
 
         val proxyOutbound = JSONObject()
             .put("tag", "proxy")
-            .put("protocol", if (config.protocolEnum == VpnProtocol.VLESS) "vless" else "vmess")
-            .put("settings", JSONObject().put("vnext", JSONArray().put(vnextEntry)))
+            .put("protocol", xrayProtocolName)
+            .put("settings", proxySettings)
             .put("streamSettings", streamSettings)
             .put("mux", JSONObject().put("enabled", false))
 
         val directOutbound = JSONObject()
             .put("tag", "direct")
             .put("protocol", "freedom")
-            .put("settings", JSONObject().put("domainStrategy", "UseIPv4"))
+            .put("settings", JSONObject().put("domainStrategy", if (settings.ipv6Enabled) "UseIP" else "UseIPv4"))
 
         val blockOutbound = JSONObject()
             .put("tag", "block")
@@ -271,36 +402,51 @@ class V2RayEngine {
             JSONArray().put("socks-in").put("http-in")
         }
 
-        val dnsOutRule = JSONObject()
-            .put("type", "field")
-            .put("port", "53")
-            .put("inboundTag", inboundTags)
-            .put("outboundTag", "dns-out")
+        val rulesArray = JSONArray()
+        if (settings.dnsRoutingEnabled && settings.routeModeEnum != RouteMode.BLOCK) {
+            rulesArray.put(
+                JSONObject()
+                    .put("type", "field")
+                    .put("port", "53")
+                    .put("inboundTag", inboundTags)
+                    .put("outboundTag", "dns-out")
+            )
+        }
 
-        val privateCidrs = JSONArray()
-            .put("10.0.0.0/8")
-            .put("127.0.0.0/8")
-            .put("169.254.0.0/16")
-            .put("172.16.0.0/12")
-            .put("192.168.0.0/16")
-            .put("::1/128")
-            .put("fc00::/7")
+        if (settings.bypassLan && settings.routeModeEnum != RouteMode.BLOCK) {
+            val privateCidrs = JSONArray()
+                .put("10.0.0.0/8")
+                .put("127.0.0.0/8")
+                .put("169.254.0.0/16")
+                .put("172.16.0.0/12")
+                .put("192.168.0.0/16")
+                .put("::1/128")
+                .put("fc00::/7")
+            rulesArray.put(
+                JSONObject()
+                    .put("type", "field")
+                    .put("ip", privateCidrs)
+                    .put("outboundTag", "direct")
+            )
+        }
 
-        val privateRule = JSONObject()
-            .put("type", "field")
-            .put("ip", privateCidrs)
-            .put("outboundTag", "direct")
-
-        val defaultProxyRule = JSONObject()
-            .put("type", "field")
-            .put("network", "tcp,udp")
-            .put("outboundTag", "proxy")
+        val defaultOutboundTag = when (settings.routeModeEnum) {
+            RouteMode.GLOBAL, RouteMode.RULE -> "proxy"
+            RouteMode.DIRECT -> "direct"
+            RouteMode.BLOCK -> "block"
+        }
+        rulesArray.put(
+            JSONObject()
+                .put("type", "field")
+                .put("network", "tcp,udp")
+                .put("outboundTag", defaultOutboundTag)
+        )
 
         val routingObj = JSONObject()
-            .put("domainStrategy", "AsIs")
-            .put("rules", JSONArray().put(dnsOutRule).put(privateRule).put(defaultProxyRule))
+            .put("domainStrategy", if (settings.routeModeEnum == RouteMode.RULE) "IPIfNonMatch" else "AsIs")
+            .put("rules", rulesArray)
 
-        return JSONObject()
+        val root = JSONObject()
             .put("log", logObj)
             .put("stats", statsObj)
             .put("policy", policyObj)
@@ -308,7 +454,19 @@ class V2RayEngine {
             .put("inbounds", inbounds)
             .put("outbounds", outbounds)
             .put("routing", routingObj)
-            .toString()
+
+        if (settings.fakeDnsEnabled) {
+            root.put(
+                "fakedns",
+                JSONArray().put(
+                    JSONObject()
+                        .put("ipPool", "198.18.0.0/15")
+                        .put("poolSize", 65535)
+                )
+            )
+        }
+
+        return root.toString()
     }
 
     /**
@@ -325,8 +483,8 @@ class V2RayEngine {
         useNativeTunInbound: Boolean = false
     ): Result<Unit> {
         return try {
-            require(ConfigurationParser.isValidUuid(config.uuid)) {
-                "Invalid ${config.protocol} UUID"
+            require(ConfigurationParser.isValidCredential(config)) {
+                "Invalid ${config.protocol} credential"
             }
             stopCore()
             ensureCoreEnv(context)
@@ -373,13 +531,14 @@ class V2RayEngine {
             }
 
             // Confirm the local SOCKS5 inbound socket is accepting connections before attaching hev-socks5-tunnel
+            val socksPort = settings.localSocksPort.coerceIn(1024, 65534)
             val deadline = System.currentTimeMillis() + 3000L
             var ready = false
             while (System.currentTimeMillis() < deadline) {
                 if (!controller.isRunning) break
                 val probed = runCatching {
                     Socket().use { probe ->
-                        probe.connect(InetSocketAddress("127.0.0.1", LOCAL_SOCKS_PORT), 350)
+                        probe.connect(InetSocketAddress("127.0.0.1", socksPort), 350)
                     }
                     true
                 }.getOrDefault(false)
@@ -450,12 +609,14 @@ class V2RayEngine {
         config: VpnServerConfig,
         allowInsecureTls: Boolean,
         protectSocket: ((Socket) -> Boolean)?,
-        onLog: (String) -> Unit
+        onLog: (String) -> Unit,
+        timeoutMs: Int = 6000
     ): Result<Int> {
         return try {
-            require(ConfigurationParser.isValidUuid(config.uuid)) {
-                "Invalid ${config.protocol} UUID"
+            require(ConfigurationParser.isValidCredential(config)) {
+                "Invalid ${config.protocol} credential"
             }
+            val effectiveTimeout = timeoutMs.coerceIn(2000, 30000)
             val startNs = System.nanoTime()
             val resolvedIp = InetAddress.getByName(config.host.trim())
             onLog("Resolved ${config.host} -> ${resolvedIp.hostAddress}")
@@ -465,19 +626,21 @@ class V2RayEngine {
             if (protectSocket != null && !protectSocket(rawSocket)) {
                 onLog("Pre-TUN socket check proceeding without active TUN protect")
             }
-            rawSocket.soTimeout = 6000
-            rawSocket.connect(InetSocketAddress(resolvedIp, config.port.toInt()), 6000)
+            rawSocket.soTimeout = effectiveTimeout
+            rawSocket.connect(InetSocketAddress(resolvedIp, config.port.toInt()), effectiveTimeout)
 
             val activeSocket: Socket = if (config.securityEnum == VpnSecurity.TLS) {
-                val sniHost = config.sni?.takeIf { it.isNotBlank() } ?: config.host.trim()
+                val sniHost = config.sni?.takeIf { it.isNotBlank() }
+                    ?: config.wsHost?.takeIf { it.isNotBlank() }
+                    ?: config.host.trim()
                 val sslFactory = createSslSocketFactory(allowInsecureTls)
                 val sslSocket = sslFactory.createSocket(rawSocket, sniHost, config.port.toInt(), true) as SSLSocket
                 val params = SSLParameters().apply {
                     serverNames = listOf(SNIHostName(sniHost))
-                    applicationProtocols = if (config.transportEnum == VpnTransport.WS) {
-                        arrayOf("http/1.1")
-                    } else {
-                        arrayOf("h2", "http/1.1")
+                    applicationProtocols = when (config.transportEnum) {
+                        VpnTransport.WS, VpnTransport.HTTPUPGRADE -> arrayOf("http/1.1")
+                        VpnTransport.GRPC, VpnTransport.XHTTP, VpnTransport.H2 -> arrayOf("h2")
+                        VpnTransport.TCP -> arrayOf("h2", "http/1.1")
                     }
                 }
                 sslSocket.sslParameters = params
@@ -488,7 +651,9 @@ class V2RayEngine {
                 rawSocket
             }
 
-            if (config.transportEnum == VpnTransport.WS && config.securityEnum != VpnSecurity.REALITY) {
+            if ((config.transportEnum == VpnTransport.WS || config.transportEnum == VpnTransport.HTTPUPGRADE) &&
+                config.securityEnum != VpnSecurity.REALITY
+            ) {
                 val wsHost = config.wsHost?.takeIf { it.isNotBlank() }
                     ?: config.sni?.takeIf { it.isNotBlank() }
                     ?: config.host.trim()
@@ -511,10 +676,10 @@ class V2RayEngine {
                 val read = runCatching { inp.read(buf) }.getOrDefault(-1)
                 val responseHead = if (read > 0) String(buf, 0, read, StandardCharsets.UTF_8) else ""
                 if (responseHead.contains("101")) {
-                    onLog("WebSocket 101 Switching Protocols verified on $wsPath")
+                    onLog("${config.transportEnum.label} 101 Switching Protocols verified on $wsPath")
                 } else {
                     onLog(
-                        "WebSocket pre-check note (${responseHead.lineSequence().firstOrNull() ?: "no response"}), delegating to Xray uTLS engine"
+                        "${config.transportEnum.label} pre-check note (${responseHead.lineSequence().firstOrNull() ?: "no response"}), delegating to Xray uTLS engine"
                     )
                 }
             } else if (config.securityEnum == VpnSecurity.REALITY) {
@@ -530,17 +695,18 @@ class V2RayEngine {
     }
 
     /**
-     * Constructs standard VLESS or VMess binary protocol request header (used by unit tests & fallback).
+     * Constructs binary protocol request header (used by unit tests & fallback).
      */
     fun buildProtocolRequestHeader(
         config: VpnServerConfig,
         targetIp: InetAddress,
         targetPort: Int
     ): ByteArray {
-        val uuidBytes = ConfigurationParser.uuidToBytes(config.uuid)
         return when (config.protocolEnum) {
-            VpnProtocol.VLESS -> buildVlessHeader(uuidBytes, targetIp, targetPort)
-            VpnProtocol.VMESS -> buildVmessHeader(uuidBytes, targetIp, targetPort)
+            VpnProtocol.VLESS -> buildVlessHeader(ConfigurationParser.uuidToBytes(config.uuid), targetIp, targetPort)
+            VpnProtocol.VMESS -> buildVmessHeader(ConfigurationParser.uuidToBytes(config.uuid), targetIp, targetPort)
+            VpnProtocol.TROJAN -> buildTrojanHeader(config.uuid, targetIp, targetPort)
+            VpnProtocol.SHADOWSOCKS, VpnProtocol.SOCKS, VpnProtocol.HTTP -> buildSocksAddrHeader(targetIp, targetPort)
         }
     }
 
@@ -582,6 +748,39 @@ class V2RayEngine {
                 runCatching { socket.close() }
             }
         }
+    }
+
+    private fun buildTrojanHeader(
+        password: String,
+        targetIp: InetAddress,
+        targetPort: Int
+    ): ByteArray {
+        val digest = MessageDigest.getInstance("SHA-224")
+            .digest(password.trim().toByteArray(StandardCharsets.UTF_8))
+        val hexHash = digest.joinToString("") { "%02x".format(it) }
+        val out = ByteArrayOutputStream()
+        out.write(hexHash.toByteArray(StandardCharsets.US_ASCII))
+        out.write('\r'.code)
+        out.write('\n'.code)
+        out.write(0x01) // CONNECT
+        val addrBytes = targetIp.address
+        out.write(if (addrBytes.size == 4) 0x01 else 0x04)
+        out.write(addrBytes)
+        out.write((targetPort ushr 8) and 0xFF)
+        out.write(targetPort and 0xFF)
+        out.write('\r'.code)
+        out.write('\n'.code)
+        return out.toByteArray()
+    }
+
+    private fun buildSocksAddrHeader(targetIp: InetAddress, targetPort: Int): ByteArray {
+        val addrBytes = targetIp.address
+        val out = ByteArrayOutputStream()
+        out.write(if (addrBytes.size == 4) 0x01 else 0x04)
+        out.write(addrBytes)
+        out.write((targetPort ushr 8) and 0xFF)
+        out.write(targetPort and 0xFF)
+        return out.toByteArray()
     }
 
     private fun buildVlessHeader(

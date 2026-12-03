@@ -50,7 +50,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.ui.theme.ErrorCrimson
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
@@ -198,7 +197,7 @@ fun QrScannerDialog(
                 }
 
                 if (scanError != null) {
-                    Text(scanError.orEmpty(), color = ErrorCrimson, style = MaterialTheme.typography.bodyMedium)
+                    Text(scanError.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 }
             }
         },

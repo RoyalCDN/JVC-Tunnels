@@ -227,6 +227,53 @@ test("Spoofed unverified admin email is rejected; verified admin manages folders
     })
   );
 
+  await assertSucceeds(
+    adminDb.collection("servers").doc("srv_trojan_grpc").set({
+      name: "SG Trojan gRPC",
+      folderId: "metfone",
+      carrierGroup: "Metfone",
+      countryCode: "SG",
+      host: "sg3.jvctunnel.example",
+      port: 443,
+      protocol: "TROJAN",
+      transport: "GRPC",
+      security: "TLS",
+      uuid: "trojan-secret-pass",
+      alterId: 0,
+      wsPath: "grpcService",
+      sni: "sg3.jvctunnel.example",
+      flow: "xtls-rprx-vision",
+      headerType: "http",
+      tier: "free",
+      enabled: true,
+      sortOrder: 3,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    adminDb.collection("servers").doc("srv_ss").set({
+      name: "SG Shadowsocks",
+      folderId: "metfone",
+      carrierGroup: "Metfone",
+      countryCode: "SG",
+      host: "sg4.jvctunnel.example",
+      port: 8388,
+      protocol: "SHADOWSOCKS",
+      transport: "TCP",
+      security: "NONE",
+      uuid: "ss-password-123",
+      alterId: 0,
+      method: "aes-256-gcm",
+      tier: "free",
+      enabled: true,
+      sortOrder: 4,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
   // Public/regular users can list enabled servers using aligned filter, cannot list unfiltered or disabled
   await assertSucceeds(
     aliceDb.collection("servers").where("enabled", "==", true).get()
@@ -380,3 +427,83 @@ test("Verified admin publishes and updates announcements; users only read enable
   );
   await assertSucceeds(adminDb.collection("announcements").doc("ann_draft").delete());
 });
+
+test("Normal user cannot escalate role, write admins collection, or mutate admin servers/subscriptions", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+  const adminDb = adminContext().firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      email: "alice@example.com",
+      planTier: "free",
+      accountStatus: "active",
+      role: "user",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Normal user cannot change own role to admin or write admins/{uid}
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      role: "admin",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("admins").doc(ALICE_UID).set({ role: "admin" })
+  );
+
+  // Admin creates folder & server; normal user cannot add, update, or delete servers or subscriptions
+  await assertSucceeds(
+    adminDb.collection("server_folders").doc("cellcard").set({
+      name: "Cellcard",
+      carrierTag: "Cellcard",
+      sortOrder: 1,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("servers").doc("srv_unauth").set({
+      name: "Rogue Server",
+      folderId: "cellcard",
+      carrierGroup: "Cellcard",
+      countryCode: "SG",
+      host: "198.51.100.99",
+      port: 443,
+      protocol: "VLESS",
+      transport: "WS",
+      security: "TLS",
+      uuid: "44444444-4444-4444-4444-444444444444",
+      alterId: 0,
+      tier: "free",
+      enabled: true,
+      sortOrder: 1,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("subscriptions").doc("psub_unauth").set({
+      name: "Rogue Sub",
+      url: "https://example.com/sub",
+      folderId: "cellcard",
+      enabled: true,
+      autoUpdateHours: 24,
+      serverCount: 1,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(aliceDb.collection("users").get());
+  await assertSucceeds(adminDb.collection("users").get());
+});
+

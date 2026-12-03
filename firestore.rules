@@ -66,16 +66,20 @@ service cloud.firestore {
         data.countryCode is string && data.countryCode.size() >= 2 && data.countryCode.size() <= 8 &&
         data.host is string && data.host.size() >= 1 && data.host.size() <= 255 &&
         data.port is int && data.port >= 1 && data.port <= 65535 &&
-        data.protocol in ['VLESS', 'VMESS'] &&
-        data.transport in ['TCP', 'WS'] &&
+        data.protocol in ['VLESS', 'VMESS', 'TROJAN', 'SHADOWSOCKS', 'SOCKS', 'HTTP'] &&
+        data.transport in ['TCP', 'WS', 'GRPC', 'HTTPUPGRADE', 'XHTTP', 'H2'] &&
         data.security in ['NONE', 'TLS', 'REALITY'] &&
-        data.uuid is string && data.uuid.size() >= 1 && data.uuid.size() <= 64 &&
+        data.uuid is string && data.uuid.size() <= 128 &&
+        ((data.protocol in ['SOCKS', 'HTTP']) || data.uuid.size() >= 1) &&
         data.alterId is int && data.alterId >= 0 && data.alterId <= 64 &&
         (!('wsPath' in data) || (data.wsPath is string && data.wsPath.size() <= 200)) &&
         (!('wsHost' in data) || (data.wsHost is string && data.wsHost.size() <= 255)) &&
         (!('sni' in data) || (data.sni is string && data.sni.size() <= 255)) &&
         (!('publicKey' in data) || (data.publicKey is string && data.publicKey.size() <= 128)) &&
         (!('shortId' in data) || (data.shortId is string && data.shortId.size() <= 32)) &&
+        (!('flow' in data) || (data.flow is string && data.flow.size() <= 64)) &&
+        (!('method' in data) || (data.method is string && data.method.size() <= 64)) &&
+        (!('headerType' in data) || (data.headerType is string && data.headerType.size() <= 32)) &&
         data.tier in ['free', 'premium'] &&
         data.enabled is bool &&
         data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
@@ -103,16 +107,20 @@ service cloud.firestore {
         data.countryCode is string && data.countryCode.size() >= 2 && data.countryCode.size() <= 8 &&
         data.host is string && data.host.size() >= 1 && data.host.size() <= 255 &&
         data.port is int && data.port >= 1 && data.port <= 65535 &&
-        data.protocol in ['VLESS', 'VMESS'] &&
-        data.transport in ['TCP', 'WS'] &&
+        data.protocol in ['VLESS', 'VMESS', 'TROJAN', 'SHADOWSOCKS', 'SOCKS', 'HTTP'] &&
+        data.transport in ['TCP', 'WS', 'GRPC', 'HTTPUPGRADE', 'XHTTP', 'H2'] &&
         data.security in ['NONE', 'TLS', 'REALITY'] &&
-        data.uuid is string && data.uuid.size() >= 1 && data.uuid.size() <= 64 &&
+        data.uuid is string && data.uuid.size() <= 128 &&
+        ((data.protocol in ['SOCKS', 'HTTP']) || data.uuid.size() >= 1) &&
         data.alterId is int && data.alterId >= 0 && data.alterId <= 64 &&
         (!('wsPath' in data) || (data.wsPath is string && data.wsPath.size() <= 200)) &&
         (!('wsHost' in data) || (data.wsHost is string && data.wsHost.size() <= 255)) &&
         (!('sni' in data) || (data.sni is string && data.sni.size() <= 255)) &&
         (!('publicKey' in data) || (data.publicKey is string && data.publicKey.size() <= 128)) &&
         (!('shortId' in data) || (data.shortId is string && data.shortId.size() <= 32)) &&
+        (!('flow' in data) || (data.flow is string && data.flow.size() <= 64)) &&
+        (!('method' in data) || (data.method is string && data.method.size() <= 64)) &&
+        (!('headerType' in data) || (data.headerType is string && data.headerType.size() <= 32)) &&
         data.favorite is bool &&
         data.sourceType in ['CLIPBOARD', 'QR', 'FILE', 'SUBSCRIPTION', 'MANUAL'] &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -128,6 +136,9 @@ service cloud.firestore {
         data.autoUpdate is bool &&
         data.autoUpdateHours is int && data.autoUpdateHours >= 1 && data.autoUpdateHours <= 720 &&
         data.serverCount is int && data.serverCount >= 0 && data.serverCount <= 5000 &&
+        (!('expiresAtMillis' in data) || (data.expiresAtMillis is int && data.expiresAtMillis >= 0)) &&
+        (!('usedBytes' in data) || (data.usedBytes is int && data.usedBytes >= 0)) &&
+        (!('totalBytes' in data) || (data.totalBytes is int && data.totalBytes >= 0)) &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -172,7 +183,7 @@ service cloud.firestore {
 
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isBootstrappedAdmin();
+      allow list: if isAdmin();
 
       allow create: if isSignedIn() &&
         isValidId(userId) &&
@@ -194,7 +205,11 @@ service cloud.firestore {
         incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'planTier', 'accountStatus', 'role', 'preferredLanguage', 'expiresAt', 'createdAt', 'updatedAt']) &&
         (
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'planTier', 'accountStatus', 'role', 'expiresAt', 'preferredLanguage', 'updatedAt'])) ||
-          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'preferredLanguage', 'updatedAt']))
+          (isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().planTier == existing().planTier &&
+            incoming().accountStatus == existing().accountStatus &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'preferredLanguage', 'updatedAt']))
         );
 
       allow delete: if isValidId(userId) && isAdmin();
@@ -205,13 +220,13 @@ service cloud.firestore {
         allow create: if isValidId(userId) && isValidId(configId) && isOwner(userId) &&
           incoming().userId == request.auth.uid &&
           incoming().keys().hasAll(['userId', 'name', 'folderId', 'carrierGroup', 'countryCode', 'host', 'port', 'protocol', 'transport', 'security', 'uuid', 'alterId', 'favorite', 'sourceType', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['userId', 'name', 'folderId', 'carrierGroup', 'countryCode', 'host', 'port', 'protocol', 'transport', 'security', 'uuid', 'alterId', 'wsPath', 'wsHost', 'sni', 'publicKey', 'shortId', 'favorite', 'sourceType', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'name', 'folderId', 'carrierGroup', 'countryCode', 'host', 'port', 'protocol', 'transport', 'security', 'uuid', 'alterId', 'wsPath', 'wsHost', 'sni', 'publicKey', 'shortId', 'flow', 'method', 'headerType', 'favorite', 'sourceType', 'createdAt', 'updatedAt']) &&
           isValidUserServerConfig(incoming());
         allow update: if isValidId(userId) && isValidId(configId) && isOwner(userId) &&
           isValidUserServerConfig(incoming()) &&
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'folderId', 'carrierGroup', 'countryCode', 'host', 'port', 'protocol', 'transport', 'security', 'uuid', 'alterId', 'wsPath', 'wsHost', 'sni', 'publicKey', 'shortId', 'favorite', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'folderId', 'carrierGroup', 'countryCode', 'host', 'port', 'protocol', 'transport', 'security', 'uuid', 'alterId', 'wsPath', 'wsHost', 'sni', 'publicKey', 'shortId', 'flow', 'method', 'headerType', 'favorite', 'updatedAt']);
         allow delete: if isValidId(userId) && isValidId(configId) && isOwner(userId);
       }
 
@@ -221,13 +236,13 @@ service cloud.firestore {
         allow create: if isValidId(userId) && isValidId(subId) && isOwner(userId) &&
           incoming().userId == request.auth.uid &&
           incoming().keys().hasAll(['userId', 'name', 'url', 'carrierGroup', 'autoUpdate', 'autoUpdateHours', 'serverCount', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['userId', 'name', 'url', 'carrierGroup', 'autoUpdate', 'autoUpdateHours', 'serverCount', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'name', 'url', 'carrierGroup', 'autoUpdate', 'autoUpdateHours', 'serverCount', 'expiresAtMillis', 'usedBytes', 'totalBytes', 'createdAt', 'updatedAt']) &&
           isValidUserSubscription(incoming());
         allow update: if isValidId(userId) && isValidId(subId) && isOwner(userId) &&
           isValidUserSubscription(incoming()) &&
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'url', 'carrierGroup', 'autoUpdate', 'autoUpdateHours', 'serverCount', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'url', 'carrierGroup', 'autoUpdate', 'autoUpdateHours', 'serverCount', 'expiresAtMillis', 'usedBytes', 'totalBytes', 'updatedAt']);
         allow delete: if isValidId(userId) && isValidId(subId) && isOwner(userId);
       }
 
@@ -282,13 +297,13 @@ service cloud.firestore {
       allow list: if existing().enabled == true || isAdmin();
       allow create: if isValidId(serverId) && isAdmin() &&
         incoming().keys().hasAll(['name', 'folderId', 'carrierGroup', 'countryCode', 'host', 'port', 'protocol', 'transport', 'security', 'uuid', 'alterId', 'tier', 'enabled', 'sortOrder', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['name', 'folderId', 'carrierGroup', 'countryCode', 'host', 'port', 'protocol', 'transport', 'security', 'uuid', 'alterId', 'wsPath', 'wsHost', 'sni', 'publicKey', 'shortId', 'tier', 'enabled', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['name', 'folderId', 'carrierGroup', 'countryCode', 'host', 'port', 'protocol', 'transport', 'security', 'uuid', 'alterId', 'wsPath', 'wsHost', 'sni', 'publicKey', 'shortId', 'flow', 'method', 'headerType', 'tier', 'enabled', 'sortOrder', 'createdAt', 'updatedAt']) &&
         isValidVpnServer(incoming()) &&
         exists(/databases/$(database)/documents/server_folders/$(incoming().folderId));
       allow update: if isValidId(serverId) && isAdmin() &&
         isValidVpnServer(incoming()) &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'folderId', 'carrierGroup', 'countryCode', 'host', 'port', 'protocol', 'transport', 'security', 'uuid', 'alterId', 'wsPath', 'wsHost', 'sni', 'publicKey', 'shortId', 'tier', 'enabled', 'sortOrder', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'folderId', 'carrierGroup', 'countryCode', 'host', 'port', 'protocol', 'transport', 'security', 'uuid', 'alterId', 'wsPath', 'wsHost', 'sni', 'publicKey', 'shortId', 'flow', 'method', 'headerType', 'tier', 'enabled', 'sortOrder', 'updatedAt']);
       allow delete: if isValidId(serverId) && isAdmin();
     }
 
